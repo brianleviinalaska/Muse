@@ -1,0 +1,8 @@
+{
+  "description": "A playable Halo: Combat Evolved-style first-person shooter game with missions, enemies, weapons, and scoring.",
+  "entry": "client/dist/index.html",
+  "name": "Halo CE",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "halo-ce"
+}

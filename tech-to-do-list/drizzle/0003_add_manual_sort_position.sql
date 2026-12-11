@@ -1,0 +1,3 @@
+ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE subtasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;

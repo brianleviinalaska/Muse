@@ -1,0 +1,8 @@
+{
+  "description": "A replica of Adobe Lightroom Classic, a photo editing and catalog app that lets the user import photos, organize them, and adjust them in Develop.",
+  "entry": "client/dist/index.html",
+  "name": "Lightroom Classic",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "lightroom-classic"
+}

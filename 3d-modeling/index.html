@@ -1,0 +1,1862 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<link rel="icon" href="data:," />
+<title>3D Modeling</title>
+<style>
+  :root{
+    --bg:#e9ebef; --panel:#f6f7f9; --panel2:#eceef2; --ink:#1b2027; --muted:#626b78;
+    --line:#d5d9e0; --accent:#e86a17; --accent-ink:#fff; --chip:#e2e5eb;
+    --viewport:#20262f;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#101318; --panel:#171b21; --panel2:#1e242d; --ink:#eef1f5; --muted:#98a2b0;
+      --line:#2a313c; --accent:#ff8438; --accent-ink:#1c1206; --chip:#262d38;
+      --viewport:#20262f;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+    background:var(--bg); color:var(--ink);
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;min-height:36px}
+  button:focus-visible,input:focus-visible,label:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  .app{display:grid;grid-template-columns:216px 1fr 284px;grid-template-rows:52px calc(100dvh - 52px);
+       grid-template-areas:"top top top" "left view right";height:100dvh}
+
+  /* ---------- top bar ---------- */
+  .topbar{grid-area:top;display:flex;align-items:center;gap:8px;padding:6px 12px;
+          background:var(--panel);border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;letter-spacing:.01em;margin-right:auto;white-space:nowrap}
+  .brand svg{flex:none}
+  .brand small{font-weight:500;color:var(--muted);font-size:12px}
+  .tbtn{display:inline-flex;align-items:center;gap:6px;padding:7px 11px;border-radius:8px;
+        background:var(--chip);font-size:13px;font-weight:600;white-space:nowrap}
+  .tbtn:hover{filter:brightness(1.07)}
+  .tbtn.primary{background:var(--accent);color:var(--accent-ink)}
+  .tbtn[disabled]{opacity:.4;cursor:default}
+  label.tbtn{cursor:pointer}
+  .tbtn svg{flex:none}
+
+  /* ---------- import menu & Printables dialog ---------- */
+  .menuWrap{position:relative}
+  .menu{position:absolute;right:0;top:calc(100% + 6px);z-index:50;width:272px;max-width:calc(100vw - 20px);
+        background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px;
+        box-shadow:0 14px 36px rgba(0,0,0,.28)}
+  .menu[hidden]{display:none}
+  .menu button{display:block;width:100%;text-align:left;padding:9px 11px;border-radius:8px}
+  .menu button:hover,.menu button:focus-visible{background:var(--panel2)}
+  .menu strong{display:block;font-size:13.5px;font-weight:650}
+  .menu small{display:block;color:var(--muted);font-size:12px;margin-top:1px;line-height:1.35}
+  .menu .menuPrintables strong{color:var(--accent)}
+  .overlay{position:fixed;inset:0;z-index:60;background:rgba(8,11,15,.58);
+           display:flex;align-items:center;justify-content:center;padding:16px}
+  .overlay[hidden]{display:none}
+  .dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:16px;
+          width:100%;max-width:540px;max-height:calc(100dvh - 32px);overflow-y:auto;padding:20px;
+          box-shadow:0 24px 60px rgba(0,0,0,.4)}
+  .dialogHead{display:flex;align-items:flex-start;gap:12px}
+  .dialogHead h2{font-size:19px;margin:0;flex:1}
+  .dialogClose{width:36px;height:36px;border-radius:9px;background:var(--chip);font-size:18px;line-height:1;flex:none}
+  .dialog p{color:var(--muted);font-size:13.5px;line-height:1.55;margin:8px 0 0}
+  .dialog label{display:block;font-size:12.5px;font-weight:650;margin:16px 0 6px}
+  .dialog input[type=url]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);
+        background:var(--panel2);color:var(--ink);font:inherit;font-size:14px}
+  .dialog input[type=url]::placeholder{color:var(--muted)}
+  .fieldErr{color:#d84a35!important;font-size:12.5px!important}
+  @media (prefers-color-scheme: dark){.fieldErr{color:#ff8a75!important}}
+  .dialogBtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  .pbtn,.gbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 15px;
+        border-radius:10px;font-size:13.5px;font-weight:650;text-decoration:none;min-height:40px}
+  .pbtn{background:var(--accent);color:var(--accent-ink);border:none;cursor:pointer}
+  .pbtn[disabled]{opacity:.55;cursor:default}
+  .gbtn{background:var(--chip);color:var(--ink);border:none;cursor:pointer}
+  .ptStatus{margin-top:16px;padding:12px 13px;border-radius:11px;background:var(--panel2);
+        border:1px solid var(--line);font-size:13.5px;line-height:1.5}
+  .ptStatus[hidden],.ptFallback[hidden]{display:none}
+  .ptFile{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 10px;
+        border-radius:9px;background:var(--panel);border:1px solid var(--line);margin-top:8px;font-size:13px}
+  .ptFile:hover{border-color:var(--accent)}
+  .ptFile span{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600}
+  .ptFile small{color:var(--muted);white-space:nowrap}
+  .ptFallback{margin-top:16px;padding:13px;border-radius:11px;background:var(--panel2);border:1px solid var(--line)}
+  .ptFallback p{margin-top:0}
+  .ptFallback ol{margin:10px 0 0;padding-left:20px;color:var(--muted);font-size:13.5px;line-height:1.6}
+  .ptFallback ol b{color:var(--ink)}
+  .dialogDivider{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;margin:20px 0 4px}
+  .dialogDivider::before,.dialogDivider::after{content:"";flex:1;border-top:1px solid var(--line)}
+
+  /* ---------- panels ---------- */
+  .panel{background:var(--panel);overflow-y:auto;padding:14px 14px 22px;scrollbar-width:thin}
+  .left{grid-area:left;border-right:1px solid var(--line)}
+  .right{grid-area:right;border-left:1px solid var(--line)}
+  .panel h2{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+            color:var(--muted);margin:20px 0 9px}
+  .panel h2:first-child{margin-top:2px}
+  .panel h2 .count{float:right;letter-spacing:0;text-transform:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500}
+
+  .shapes{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .shape{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 4px 8px;
+         background:var(--panel2);border:1px solid var(--line);border-radius:10px;font-size:12px;font-weight:600}
+  .shape:hover{border-color:var(--accent);color:var(--accent)}
+  .shape svg{display:block}
+
+  .preset{display:flex;width:100%;align-items:center;gap:9px;text-align:left;padding:9px 11px;
+          background:var(--panel2);border:1px solid var(--line);border-radius:10px;margin-bottom:7px;font-size:13.5px;font-weight:600}
+  .preset:hover{border-color:var(--accent)}
+  .preset small{display:block;font-weight:500;color:var(--muted);font-size:11.5px;margin-top:1px}
+  .preset .dot{width:10px;height:10px;border-radius:50%;flex:none}
+
+  .objects{display:flex;flex-direction:column;gap:4px}
+  .obj{display:flex;align-items:center;gap:8px;text-align:left;padding:7px 10px;border-radius:8px;
+       font-size:13px;font-weight:500;width:100%}
+  .obj:hover{background:var(--panel2)}
+  .obj.sel{background:var(--chip);box-shadow:inset 0 0 0 1px var(--accent)}
+  .obj .dot{width:11px;height:11px;border-radius:3px;flex:none;border:1px solid rgba(0,0,0,.18)}
+  .empty{color:var(--muted);font-size:13px;line-height:1.5}
+
+  .seg{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;background:var(--panel2);
+       border:1px solid var(--line);border-radius:10px;padding:4px}
+  .seg button{border-radius:7px;font-size:12.5px;font-weight:600;padding:6px 2px;color:var(--muted)}
+  .seg button.on{background:var(--panel);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.18)}
+
+  /* ---------- viewport ---------- */
+  .view{grid-area:view;position:relative;background:var(--viewport);min-height:0;min-width:0}
+  .view canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+  .view canvas.dragging{cursor:grabbing!important}
+  .hint{position:absolute;left:12px;bottom:12px;color:#c8d1dd;background:rgba(13,17,22,.62);
+        font-size:12px;padding:6px 10px;border-radius:8px;pointer-events:none;max-width:calc(100% - 24px)}
+  .viewtools{position:absolute;top:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .vbtn{background:rgba(13,17,22,.66);color:#e6ebf2;font-size:12.5px;font-weight:600;
+        padding:7px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.14)}
+  .vbtn.on{background:var(--accent);color:#fff;border-color:transparent}
+  .err{position:absolute;inset:auto 12px 52px 12px;background:#5b1a12;color:#ffe2d9;
+       padding:10px 12px;border-radius:10px;font-size:13px;display:none;z-index:5;cursor:pointer}
+  .err.info{background:#173a5e;color:#d9ecff}
+
+  /* ---------- inspector ---------- */
+  .selname{font-size:17px;font-weight:700;margin:0 0 2px}
+  .selkind{color:var(--muted);font-size:12.5px;margin:0 0 12px}
+  .rowbtns{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .abtn{padding:8px;border-radius:9px;background:var(--chip);font-size:13px;font-weight:600}
+  .abtn:hover{filter:brightness(1.07)}
+  .abtn.danger{color:#d84a35}
+  @media (prefers-color-scheme: dark){.abtn.danger{color:#ff8a75}}
+
+  .slider{display:grid;grid-template-columns:64px 1fr 42px;align-items:center;gap:9px;margin:7px 0}
+  .slider label{font-size:12.5px;font-weight:600;color:var(--muted)}
+  .slider output{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;text-align:right}
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:36px;background:transparent;margin:0;cursor:pointer}
+  input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:var(--line)}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;
+      background:var(--accent);margin-top:-7px;border:2px solid var(--panel);box-shadow:0 1px 4px rgba(0,0,0,.3)}
+  input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:var(--line)}
+  input[type=range]::-moz-range-thumb{width:15px;height:15px;border-radius:50%;background:var(--accent);border:2px solid var(--panel)}
+
+  .swatches{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+  .sw{width:34px;height:34px;border-radius:9px;border:1px solid rgba(0,0,0,.2);padding:0;min-height:34px}
+  .sw.on{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+  .custom{position:relative;width:34px;height:34px;border-radius:9px;overflow:hidden;flex:none;
+          border:1px dashed var(--muted);cursor:pointer}
+  .custom input{position:absolute;inset:0;cursor:pointer;width:100%;height:100%;padding:0;border:none;background:none}
+  .custom input::-webkit-color-swatch-wrapper{padding:2px}
+  .custom input::-webkit-color-swatch{border:none;border-radius:6px}
+  .custom input::-moz-color-swatch{border:none;border-radius:6px}
+  .toggle{display:flex;width:100%;align-items:center;justify-content:space-between;padding:9px 11px;
+          background:var(--panel2);border:1px solid var(--line);border-radius:10px;font-size:13px;font-weight:600;margin-top:10px}
+  .toggle .pill{width:38px;height:22px;border-radius:11px;background:var(--chip);position:relative;flex:none;transition:background .15s}
+  .toggle .pill::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+      background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:left .15s}
+  .toggle.on .pill{background:var(--accent)}
+  .toggle.on .pill::after{left:19px}
+  .tips{color:var(--muted);font-size:12.5px;line-height:1.65;margin:0;padding-left:17px}
+  .tips b{color:var(--ink);font-weight:600}
+
+  @media (max-width:860px){
+    .app{grid-template-columns:1fr;grid-template-rows:52px 54svh auto auto;height:auto;
+         grid-template-areas:"top" "view" "left" "right"}
+    .view{min-height:380px}
+    .panel{overflow:visible}
+    .left{border-right:none;border-top:1px solid var(--line)}
+    .right{border-left:none;border-top:1px solid var(--line)}
+    .shapes{grid-template-columns:repeat(4,1fr)}
+    .brand small{display:none}
+    .tbtn{padding:7px 8px}
+    .tbtn .lbl{display:none}
+    .hint{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 2.5 21 7.5v9L12 21.5 3 16.5v-9L12 2.5Z" stroke="#ff8438" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M3 7.5 12 12.5 21 7.5M12 12.5v9" stroke="#ff8438" stroke-width="1.8" stroke-linejoin="round"/>
+      </svg>
+      Studio <small>build in 3D</small>
+    </div>
+    <button class="tbtn" id="undoBtn" disabled title="Undo last change">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h9a7 7 0 0 1 0 14h-3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="lbl">Undo</span>
+    </button>
+    <button class="tbtn" id="exportBtn" title="Save this scene as a .json file">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="lbl">Export</span>
+    </button>
+    <div class="menuWrap">
+      <button class="tbtn" id="importBtn" aria-haspopup="menu" aria-expanded="false" title="Import a model or a saved scene">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v12m0 0 4-4m-4 4-4-4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="lbl">Import</span>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 9 7 7 7-7" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="menu" id="importMenu" role="menu" hidden>
+        <button class="menuPrintables" id="menuPrintables" role="menuitem">
+          <strong>Import from Printables</strong>
+          <small>Paste a Printables model link</small>
+        </button>
+        <button id="menuModelFile" role="menuitem">
+          <strong>Import model file</strong>
+          <small>STL, 3MF or OBJ from your device</small>
+        </button>
+        <button id="menuSceneFile" role="menuitem">
+          <strong>Import scene</strong>
+          <small>Open a scene (.json) exported from this studio</small>
+        </button>
+      </div>
+      <input type="file" id="importFile" accept=".json,application/json" hidden />
+      <input type="file" id="modelFile" accept=".stl,.3mf,.obj" hidden />
+    </div>
+    <button class="tbtn primary" id="snapBtn" title="Download a PNG of the viewport">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4V8Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.4" stroke="currentColor" stroke-width="2"/></svg>
+      <span class="lbl">Snapshot</span>
+    </button>
+  </header>
+
+  <aside class="panel left">
+    <h2>Add a shape</h2>
+    <div class="shapes" id="shapeGrid"></div>
+
+    <h2>Start from a scene</h2>
+    <div id="presetList"></div>
+
+    <h2>Lighting</h2>
+    <div class="seg" id="lightSeg" role="group" aria-label="Lighting">
+      <button data-light="studio" class="on">Studio</button>
+      <button data-light="sunset">Sunset</button>
+      <button data-light="night">Night</button>
+    </div>
+
+    <h2>Objects <span class="count" id="objCount"></span></h2>
+    <div class="objects" id="objList"></div>
+  </aside>
+
+  <main class="view" id="view">
+    <div class="viewtools">
+      <button class="vbtn" id="spinBtn">Auto-spin</button>
+      <button class="vbtn on" id="gridBtn">Grid</button>
+      <button class="vbtn" id="camBtn">Reset view</button>
+    </div>
+    <div class="hint">Drag an object to move it &middot; drag empty space to orbit &middot; Shift-drag an object to lift it &middot; scroll or pinch to zoom</div>
+    <div class="err" id="errBox" role="alert"></div>
+  </main>
+
+  <aside class="panel right">
+    <div id="inspector"></div>
+    <h2>Tips</h2>
+    <ul class="tips">
+      <li><b>Drag any object</b> in the viewport to slide it around; drag empty space to orbit. Hold <b>Shift</b> while dragging an object to lift or lower it.</li>
+      <li><b>Duplicate</b> a part, then nudge it to build patterns — legs, fins, towers.</li>
+      <li>High <b>metalness</b> with low <b>roughness</b> reads as polished metal; the reverse reads as clay or stone.</li>
+      <li><b>Import from Printables</b> (in the Import menu) takes a Printables model link; <b>Export</b> saves the scene as a file you can import again later.</li>
+      <li>Keyboard: <b>D</b> duplicates, <b>Delete</b> removes the selected object.</li>
+    </ul>
+  </aside>
+</div>
+
+<div class="overlay" id="printablesOverlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ptTitle">
+    <div class="dialogHead">
+      <h2 id="ptTitle">Import from Printables</h2>
+      <button class="dialogClose" id="ptClose" aria-label="Close">&times;</button>
+    </div>
+    <p>Paste a link to a model on Printables and it will be added to your scene, ready to move, resize and recolor like any other object.</p>
+    <form id="ptForm" novalidate>
+      <label for="ptUrl">Printables link</label>
+      <input type="url" id="ptUrl" inputmode="url" autocomplete="off" spellcheck="false"
+             placeholder="https://www.printables.com/model/3161-3d-benchy" />
+      <p class="fieldErr" id="ptErr" hidden></p>
+      <div class="dialogBtns">
+        <button class="pbtn" type="submit" id="ptSubmit">Import model</button>
+      </div>
+    </form>
+    <div class="ptStatus" id="ptStatus" hidden></div>
+    <div class="ptFallback" id="ptFallback" hidden>
+      <p id="ptFallbackText"></p>
+      <ol>
+        <li>Open the model&rsquo;s files on Printables.</li>
+        <li>Download an <b>STL</b>, <b>3MF</b> or <b>OBJ</b> file.</li>
+        <li>Add that file below &mdash; it lands in your scene.</li>
+      </ol>
+      <div class="dialogBtns">
+        <a class="pbtn" id="ptOpen" href="#" target="_blank" rel="noopener">Open files on Printables</a>
+      </div>
+    </div>
+    <div class="dialogDivider">already downloaded it?</div>
+    <div class="dialogBtns">
+      <button class="gbtn" type="button" id="ptAddFile">Add STL / 3MF / OBJ file</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/three.min.js"></script>
+<script>
+(function(){
+"use strict";
+
+/* ---------- renderer creation with WebGL fallbacks ----------
+   three.js r186 requires WebGL2. Some browsers/devices refuse to create a
+   WebGL2 context (blocklisted GPU, hardware acceleration off, older
+   webview), which used to abort init and leave an empty viewport. Retry
+   with progressively simpler attributes on a fresh canvas each time, and
+   if WebGL is unavailable entirely, render the same scene in software
+   (Canvas2D, painter's algorithm) so the studio always works. */
+function createRenderer(){
+  var attempts = [
+    {antialias:true,  preserveDrawingBuffer:true},
+    {antialias:true,  preserveDrawingBuffer:false, powerPreference:'low-power'},
+    {antialias:false, preserveDrawingBuffer:false, powerPreference:'low-power'},
+    {antialias:false, preserveDrawingBuffer:false, powerPreference:'default', alpha:false, stencil:false},
+    {}
+  ];
+  for (var i = 0; i < attempts.length; i++){
+    try {
+      var opts = {canvas: document.createElement('canvas')};
+      for (var k in attempts[i]) opts[k] = attempts[i][k];
+      return new THREE.WebGLRenderer(opts);
+    } catch(e){ /* try the next, simpler attribute set */ }
+  }
+  return createSoftwareRenderer();
+}
+
+function createSoftwareRenderer(){
+  var canvas = document.createElement('canvas');
+  var ctx = canvas.getContext('2d');
+  var pixelRatio = 1;
+  var renderer = {
+    domElement: canvas,
+    shadowMap: {enabled:false, type:0},
+    toneMapping: 0,
+    toneMappingExposure: 1,
+    outputColorSpace: null,
+    __software: true,
+    setPixelRatio: function(v){ pixelRatio = Math.min(v || 1, 1.25); },
+    setSize: function(w, h){
+      canvas.width = Math.max(1, Math.round(w * pixelRatio));
+      canvas.height = Math.max(1, Math.round(h * pixelRatio));
+    },
+    render: function(scene, camera){
+      drawSoftwareScene(ctx, canvas.width, canvas.height, scene, camera, renderer.toneMappingExposure);
+    }
+  };
+  return renderer;
+}
+
+function colorRGB(color){
+  var h = color.getHexString();
+  return [parseInt(h.substr(0,2),16), parseInt(h.substr(2,2),16), parseInt(h.substr(4,2),16)];
+}
+
+function drawSoftwareScene(ctx, W, H, scene, camera, exposure){
+  scene.updateMatrixWorld();
+  camera.updateMatrixWorld();
+  var bg = (scene.background && scene.background.isColor) ? colorRGB(scene.background) : [32,38,47];
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgb(' + bg[0] + ',' + bg[1] + ',' + bg[2] + ')';
+  ctx.fillRect(0, 0, W, H);
+
+  var vm = camera.matrixWorldInverse.elements;
+  var pm = camera.projectionMatrix.elements;
+  var near = camera.near || 0.1;
+
+  var hemi = null, dirs = [], meshes = [], lines = [], overlayLines = [];
+  scene.traverseVisible(function(obj){
+    if (obj.isHemisphereLight) hemi = obj;
+    else if (obj.isDirectionalLight) dirs.push(obj);
+    else if (obj.isMesh) meshes.push(obj);
+    else if (obj.isLineSegments){
+      if (obj.material && obj.material.depthTest === false) overlayLines.push(obj);
+      else lines.push(obj);
+    }
+  });
+  var hemiSky = hemi ? colorRGB(hemi.color) : [255,255,255];
+  var hemiGround = hemi ? colorRGB(hemi.groundColor) : [90,90,90];
+  var hemiI = hemi ? hemi.intensity : 0.5;
+  var dirLights = dirs.map(function(l){
+    var p = l.position, len = Math.hypot(p.x, p.y, p.z) || 1;
+    return {x:p.x/len, y:p.y/len, z:p.z/len, rgb:colorRGB(l.color), i:l.intensity};
+  });
+  var fog = scene.fog;
+  var fogRGB = fog ? colorRGB(fog.color) : bg;
+
+  function toView(x, y, z){
+    return [vm[0]*x + vm[4]*y + vm[8]*z + vm[12],
+            vm[1]*x + vm[5]*y + vm[9]*z + vm[13],
+            vm[2]*x + vm[6]*y + vm[10]*z + vm[14]];
+  }
+  function project(v){
+    var w = -v[2];
+    var cx = pm[0]*v[0] + pm[8]*v[2];
+    var cy = pm[5]*v[1] + pm[9]*v[2];
+    return [(cx/w*0.5 + 0.5) * W, (0.5 - cy/w*0.5) * H, w];
+  }
+  function clipNear(poly){
+    var out = [];
+    for (var i = 0; i < poly.length; i++){
+      var a = poly[i], b = poly[(i+1) % poly.length];
+      var aIn = a[2] <= -near, bIn = b[2] <= -near;
+      if (aIn) out.push(a);
+      if (aIn !== bIn){
+        var t = (-near - a[2]) / (b[2] - a[2]);
+        out.push([a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t, -near]);
+      }
+    }
+    return out;
+  }
+  function shade(base, emissive, emissiveI, n, depth){
+    var t = n[1]*0.5 + 0.5, light = [0,0,0], c;
+    for (c = 0; c < 3; c++)
+      light[c] = (hemiGround[c] + (hemiSky[c] - hemiGround[c]) * t) / 255 * hemiI * 0.72;
+    dirLights.forEach(function(l){
+      var diff = Math.max(0, n[0]*l.x + n[1]*l.y + n[2]*l.z);
+      for (c = 0; c < 3; c++) light[c] += l.rgb[c]/255 * l.i * 0.42 * diff;
+    });
+    var out = [0,0,0];
+    for (c = 0; c < 3; c++)
+      out[c] = Math.min(255, Math.max(0, base[c] * light[c] * exposure + emissive[c] * emissiveI * 0.8));
+    if (fog){
+      var f = Math.min(1, Math.max(0, (depth - fog.near) / (fog.far - fog.near)));
+      for (c = 0; c < 3; c++) out[c] = out[c]*(1-f) + fogRGB[c]*f;
+    }
+    return 'rgb(' + Math.round(out[0]) + ',' + Math.round(out[1]) + ',' + Math.round(out[2]) + ')';
+  }
+
+  function collectMesh(mesh, out){
+    var geo = mesh.geometry, pos = geo.attributes.position, nor = geo.attributes.normal;
+    if (!pos) return;
+    var index = geo.index ? geo.index.array : null;
+    var count = index ? index.length : pos.count;
+    var mw = mesh.matrixWorld.elements;
+    var nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld).elements;
+    var mat = mesh.material;
+    var base = colorRGB(mat.color);
+    var emissive = mat.emissive ? colorRGB(mat.emissive) : [0,0,0];
+    var emissiveI = mat.emissiveIntensity || 0;
+    for (var i = 0; i + 2 < count; i += 3){
+      var wp = [], vp = [], nx = 0, ny = 0, nz = 0, j, vi, x, y, z;
+      for (j = 0; j < 3; j++){
+        vi = index ? index[i+j] : i+j;
+        x = pos.getX(vi); y = pos.getY(vi); z = pos.getZ(vi);
+        var wx = mw[0]*x + mw[4]*y + mw[8]*z + mw[12];
+        var wy = mw[1]*x + mw[5]*y + mw[9]*z + mw[13];
+        var wz = mw[2]*x + mw[6]*y + mw[10]*z + mw[14];
+        wp.push([wx, wy, wz]);
+        vp.push(toView(wx, wy, wz));
+        if (nor){
+          var ax = nor.getX(vi), ay = nor.getY(vi), az = nor.getZ(vi);
+          nx += nm[0]*ax + nm[3]*ay + nm[6]*az;
+          ny += nm[1]*ax + nm[4]*ay + nm[7]*az;
+          nz += nm[2]*ax + nm[5]*ay + nm[8]*az;
+        }
+      }
+      if (vp[0][2] > -near && vp[1][2] > -near && vp[2][2] > -near) continue;
+      var clipped = clipNear(vp);
+      if (clipped.length < 3) continue;
+      var sp = clipped.map(project);
+      /* front faces wind counter-clockwise in NDC (y up); screen y is
+         flipped, so front faces have negative screen-space area */
+      var area = 0;
+      for (j = 0; j < sp.length; j++){
+        var p1 = sp[j], p2 = sp[(j+1) % sp.length];
+        area += p1[0]*p2[1] - p2[0]*p1[1];
+      }
+      var backFace = area > 0;
+      if (backFace && mat.side === THREE.FrontSide) continue;
+      if (!backFace && mat.side === THREE.BackSide) continue;
+      var n;
+      if (nor){
+        var nl = Math.hypot(nx, ny, nz) || 1;
+        n = [nx/nl, ny/nl, nz/nl];
+      } else {
+        var ux = wp[1][0]-wp[0][0], uy = wp[1][1]-wp[0][1], uz = wp[1][2]-wp[0][2];
+        var vx = wp[2][0]-wp[0][0], vy = wp[2][1]-wp[0][1], vz = wp[2][2]-wp[0][2];
+        n = [uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx];
+        var fl = Math.hypot(n[0], n[1], n[2]) || 1;
+        n = [n[0]/fl, n[1]/fl, n[2]/fl];
+      }
+      if (backFace) n = [-n[0], -n[1], -n[2]];
+      var depth = (sp[0][2] + sp[1][2] + sp[2][2]) / 3;
+      out.push({
+        pts: sp, depth: depth, wire: !!mat.wireframe,
+        alpha: mat.transparent ? mat.opacity : 1,
+        fill: shade(base, emissive, emissiveI, n, depth)
+      });
+    }
+  }
+  function drawTris(tris){
+    tris.forEach(function(tri){
+      ctx.globalAlpha = tri.alpha;
+      ctx.beginPath();
+      ctx.moveTo(tri.pts[0][0], tri.pts[0][1]);
+      for (var j = 1; j < tri.pts.length; j++) ctx.lineTo(tri.pts[j][0], tri.pts[j][1]);
+      ctx.closePath();
+      if (tri.wire){ ctx.strokeStyle = tri.fill; ctx.lineWidth = 1; ctx.stroke(); }
+      else {
+        ctx.fillStyle = tri.fill; ctx.fill();
+        ctx.strokeStyle = tri.fill; ctx.lineWidth = 1; ctx.stroke(); /* hide AA seams between triangles */
+      }
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawLines(list){
+    list.forEach(function(obj){
+      var geo = obj.geometry, pos = geo.attributes.position;
+      if (!pos) return;
+      var colAttr = geo.attributes.color;
+      var mat = obj.material;
+      var mw = obj.matrixWorld.elements;
+      var index = geo.index ? geo.index.array : null;
+      var count = index ? index.length : pos.count;
+      ctx.lineWidth = Math.max(1, H / 700);
+      ctx.globalAlpha = mat.transparent ? Math.min(1, mat.opacity * 1.3) : 1;
+      for (var i = 0; i + 1 < count; i += 2){
+        var vp = [];
+        for (var j = 0; j < 2; j++){
+          var vi = index ? index[i+j] : i+j;
+          var x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
+          vp.push(toView(mw[0]*x + mw[4]*y + mw[8]*z + mw[12],
+                         mw[1]*x + mw[5]*y + mw[9]*z + mw[13],
+                         mw[2]*x + mw[6]*y + mw[10]*z + mw[14]));
+        }
+        if (vp[0][2] > -near && vp[1][2] > -near) continue;
+        var seg = clipNear([vp[0], vp[1], vp[1]]); /* degenerate clip keeps segment ends */
+        if (seg.length < 2) continue;
+        var a = project(seg[0]), b = project(seg[seg.length-1]);
+        if (colAttr){
+          var ci = index ? index[i] : i;
+          var r = Math.round(Math.pow(Math.max(0, colAttr.getX(ci)), 1/2.2) * 255);
+          var g = Math.round(Math.pow(Math.max(0, colAttr.getY(ci)), 1/2.2) * 255);
+          var bl = Math.round(Math.pow(Math.max(0, colAttr.getZ(ci)), 1/2.2) * 255);
+          ctx.strokeStyle = 'rgb(' + r + ',' + g + ',' + bl + ')';
+        } else {
+          var c = colorRGB(mat.color);
+          ctx.strokeStyle = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+        }
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawShadows(){
+    meshes.forEach(function(mesh){
+      if (!mesh.castShadow) return;
+      var geo = mesh.geometry;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      var center = new THREE.Vector3().copy(geo.boundingSphere.center).applyMatrix4(mesh.matrixWorld);
+      var scale = mesh.getWorldScale(new THREE.Vector3());
+      var r = geo.boundingSphere.radius * Math.max(scale.x, scale.z) * 0.9;
+      if (r <= 0) return;
+      var raw = [[center.x, 0.02, center.z], [center.x + r, 0.02, center.z], [center.x, 0.02, center.z + r]];
+      var pts = [];
+      for (var j = 0; j < 3; j++){
+        var v = toView(raw[j][0], raw[j][1], raw[j][2]);
+        if (v[2] > -near) return;
+        pts.push(project(v));
+      }
+      var rx = Math.max(2, Math.hypot(pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]));
+      var ry = Math.max(1.5, Math.hypot(pts[2][0]-pts[0][0], pts[2][1]-pts[0][1]));
+      var fade = Math.min(1, Math.max(0.3, 1.25 - center.y / 5));
+      ctx.fillStyle = 'rgba(0,0,0,' + (0.24 * fade).toFixed(3) + ')';
+      ctx.beginPath();
+      ctx.ellipse(pts[0][0], pts[0][1], rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  /* ground first, then grid and blob shadows, then depth-sorted objects,
+     then the selection box on top */
+  var groundTris = [], tris = [];
+  meshes.forEach(function(mesh){
+    collectMesh(mesh, (mesh.geometry && mesh.geometry.type === 'CircleGeometry') ? groundTris : tris);
+  });
+  drawTris(groundTris);
+  drawLines(lines);
+  drawShadows();
+  tris.sort(function(a, b){ return b.depth - a.depth; });
+  drawTris(tris);
+  drawLines(overlayLines);
+}
+
+function init(){
+var errBox = document.getElementById('errBox');
+function showErr(msg){ errBox.className='err'; errBox.style.display='block'; errBox.textContent = msg; }
+errBox.addEventListener('click', function(){ errBox.style.display='none'; });
+function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+window.addEventListener('error', function(e){ showErr('Something went wrong: ' + (e.message||'unknown error')); });
+
+if (typeof THREE === 'undefined'){ showErr('The 3D engine failed to load. Check your connection and reopen this space.'); return; }
+
+/* ---------------- scene setup ---------------- */
+var view = document.getElementById('view');
+var renderer = createRenderer();
+var SOFTWARE = !!renderer.__software;
+if (SOFTWARE){
+  errBox.className = 'err info';
+  errBox.style.display = 'block';
+  errBox.textContent = 'WebGL is unavailable in this browser, so the studio is using compatibility rendering — everything still works. Enabling hardware acceleration in your browser settings will restore full quality. Tap to dismiss.';
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.75));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+view.appendChild(renderer.domElement);
+
+var scene = new THREE.Scene();
+scene.background = new THREE.Color(0x20262f);
+scene.fog = new THREE.Fog(0x20262f, 18, 38);
+
+var camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+var CAM_HOME = new THREE.Vector3(5.5, 4.0, 7.0);
+camera.position.copy(CAM_HOME);
+
+var controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.3, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 3.5;
+controls.maxDistance = 22;
+controls.autoRotateSpeed = 1.4;
+
+if (!SOFTWARE) setTimeout(function(){
+  try {
+    var pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+    objects.forEach(function(m){ m.material.needsUpdate = true; });
+  } catch(e){ /* materials still render without env map */ }
+}, 60);
+
+var hemi = new THREE.HemisphereLight(0xdfe8f5, 0x3a4149, 0.55);
+scene.add(hemi);
+var key = new THREE.DirectionalLight(0xffffff, 2.4);
+key.position.set(6, 10, 5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -8; key.shadow.camera.right = 8;
+key.shadow.camera.top = 8; key.shadow.camera.bottom = -8;
+key.shadow.camera.far = 30;
+key.shadow.bias = -0.0004;
+scene.add(key);
+var rim = new THREE.DirectionalLight(0x9fc4ff, 0.9);
+rim.position.set(-7, 5, -6);
+scene.add(rim);
+
+/* ground disc + grid */
+var ground = new THREE.Mesh(
+  new THREE.CircleGeometry(14, 64),
+  new THREE.MeshStandardMaterial({color:0x2a313c, roughness:0.95, metalness:0})
+);
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+var grid = new THREE.GridHelper(16, 32, 0x4a5568, 0x39424f);
+grid.position.y = 0.01;
+grid.material.transparent = true;
+grid.material.opacity = 0.55;
+scene.add(grid);
+
+var LIGHTING = {
+  studio:{bg:0x20262f, ground:0x2a313c, hemi:0.55, hemiSky:0xdfe8f5, key:2.4, keyCol:0xffffff, rim:0.9, rimCol:0x9fc4ff, exposure:1.05},
+  sunset:{bg:0x2b2233, ground:0x352a3a, hemi:0.4,  hemiSky:0xf5d9c8, key:2.6, keyCol:0xffb37a, rim:0.7, rimCol:0xff8a6b, exposure:1.1},
+  night: {bg:0x0d1220, ground:0x141b2c, hemi:0.28, hemiSky:0x8fb0e8, key:1.5, keyCol:0xcfe0ff, rim:1.3, rimCol:0x6b9bff, exposure:1.0}
+};
+function setLighting(name){
+  var L = LIGHTING[name]; if(!L) return;
+  scene.background.setHex(L.bg);
+  scene.fog.color.setHex(L.bg);
+  ground.material.color.setHex(L.ground);
+  hemi.intensity = L.hemi; hemi.color.setHex(L.hemiSky);
+  key.intensity = L.key; key.color.setHex(L.keyCol);
+  rim.intensity = L.rim; rim.color.setHex(L.rimCol);
+  renderer.toneMappingExposure = L.exposure;
+  var seg = document.getElementById('lightSeg');
+  Array.prototype.forEach.call(seg.children, function(b){ b.classList.toggle('on', b.dataset.light===name); });
+}
+document.getElementById('lightSeg').addEventListener('click', function(e){
+  var b = e.target.closest('button'); if(b) setLighting(b.dataset.light);
+});
+
+/* ---------------- shapes ---------------- */
+var KINDS = {
+  cube:    {label:'Cube',     y:0.5},
+  sphere:  {label:'Sphere',   y:0.62},
+  cylinder:{label:'Cylinder', y:0.6},
+  cone:    {label:'Cone',     y:0.63},
+  pyramid: {label:'Pyramid',  y:0.63},
+  torus:   {label:'Torus',    y:0.77},
+  capsule: {label:'Capsule',  y:0.77},
+  knot:    {label:'Knot',     y:0.66},
+  vase:    {label:'Vase',     y:0.65},
+  shade:   {label:'Shade',    y:0.5},
+  imported:{label:'Imported model', y:0}
+};
+var PALETTE = ['#ff8438','#2ec4b6','#5b8cff','#e8e0d0','#9b7ede','#e84a6f','#f2c94c','#7ac74f','#8b95a5','#333a45'];
+
+function geometryFor(kind){
+  /* fewer segments in software rendering so Canvas2D stays responsive */
+  var S = function(n){ return SOFTWARE ? Math.max(8, Math.round(n * 0.7)) : n; };
+  switch(kind){
+    case 'cube': return THREE.RoundedBoxGeometry ? new THREE.RoundedBoxGeometry(1,1,1,4,0.05) : new THREE.BoxGeometry(1,1,1);
+    case 'sphere': return new THREE.SphereGeometry(0.62, S(48), S(32));
+    case 'cylinder': return new THREE.CylinderGeometry(0.5, 0.5, 1.2, S(44));
+    case 'cone': return new THREE.ConeGeometry(0.62, 1.25, S(44));
+    case 'pyramid': { var g = new THREE.ConeGeometry(0.78, 1.25, 4); g.rotateY(Math.PI/4); return g; }
+    case 'torus': return new THREE.TorusGeometry(0.55, 0.22, S(26), S(72));
+    case 'capsule': return new THREE.CapsuleGeometry(0.42, 0.7, S(10), S(28));
+    case 'knot': return new THREE.TorusKnotGeometry(0.47, 0.165, S(160), S(24));
+    case 'shade': return new THREE.CylinderGeometry(0.42, 0.85, 1.0, S(44), 1, true);
+    case 'vase': {
+      var pts = [];
+      var profile = [[0.01,0],[0.34,0],[0.46,0.12],[0.52,0.38],[0.47,0.72],[0.3,1.0],[0.26,1.18],[0.33,1.3]];
+      profile.forEach(function(p){ pts.push(new THREE.Vector2(p[0], p[1]-0.65)); });
+      return new THREE.LatheGeometry(pts, S(48));
+    }
+    default: return new THREE.BoxGeometry(1,1,1);
+  }
+}
+
+var group = new THREE.Group();
+scene.add(group);
+var objects = [];        /* meshes, in scene order */
+var selected = null;
+var counters = {};
+var selBox = null;
+
+function nextName(kind){
+  counters[kind] = (counters[kind]||0) + 1;
+  return KINDS[kind].label + ' ' + counters[kind];
+}
+
+function num(v, def, min, max){
+  v = parseFloat(v);
+  if (!isFinite(v)) return def;
+  return Math.min(max, Math.max(min, v));
+}
+function vec3(v, def, min, max){
+  if (!Array.isArray(v)) return def.slice();
+  return [num(v[0],def[0],min,max), num(v[1],def[1],min,max), num(v[2],def[2],min,max)];
+}
+function safeColor(v, def){
+  return (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)) ? v : def;
+}
+var importedGeometries = {};  /* importId -> BufferGeometry, kept for undo/duplicate */
+var importSeq = 0;
+function makeObject(spec){
+  var mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(safeColor(spec.color, '#ff8438')),
+    roughness: num(spec.rough, 0.38, 0, 1),
+    metalness: num(spec.metal, 0.05, 0, 1),
+    wireframe: !!spec.wire,
+    side: (spec.kind === 'shade' || spec.kind === 'imported') ? THREE.DoubleSide : THREE.FrontSide
+  });
+  var emissive = safeColor(spec.emissive, null);
+  if (emissive){ mat.emissive = new THREE.Color(emissive); mat.emissiveIntensity = 0.85; }
+  var geometry = spec.kind === 'imported'
+    ? (spec.geometry || importedGeometries[spec.importId] || new THREE.BoxGeometry(1,1,1))
+    : geometryFor(spec.kind);
+  var mesh = new THREE.Mesh(geometry, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.position.fromArray(vec3(spec.pos, [0, KINDS[spec.kind].y, 0], -12, 12));
+  mesh.rotation.fromArray(vec3(spec.rot, [0,0,0], -Math.PI*2, Math.PI*2));
+  mesh.userData = {
+    kind: spec.kind,
+    name: (typeof spec.name === 'string' && spec.name ? spec.name.slice(0,60) : nextName(spec.kind)),
+    baseScale: vec3(spec.baseScale, [1,1,1], 0.02, 6),
+    uniform: num(spec.uniform, 1, 0.05, 4),
+    emissive: emissive,
+    importId: spec.importId || null,
+    sourceUrl: (typeof spec.sourceUrl === 'string' && /^https:\/\/www\.printables\.com\//.test(spec.sourceUrl)) ? spec.sourceUrl : null
+  };
+  applyScale(mesh);
+  group.add(mesh);
+  objects.push(mesh);
+  return mesh;
+}
+function applyScale(mesh){
+  var b = mesh.userData.baseScale, u = mesh.userData.uniform;
+  mesh.scale.set(b[0]*u, b[1]*u, b[2]*u);
+}
+function removeObject(mesh){
+  group.remove(mesh);
+  /* imported geometry is shared with duplicates and kept in the cache so
+     undo can bring the model back, so it is not disposed here */
+  if (mesh.userData.kind !== 'imported') mesh.geometry.dispose();
+  mesh.material.dispose();
+  objects = objects.filter(function(o){ return o !== mesh; });
+  if (selected === mesh) selected = null;
+}
+function clearScene(){
+  objects.slice().forEach(removeObject);
+  selected = null;
+}
+
+/* ---------------- serialize / history ---------------- */
+function geometryToBase64(geometry){
+  var pos = geometry.attributes.position;
+  var bytes = new Uint8Array(pos.array.buffer, pos.array.byteOffset, pos.array.byteLength);
+  var out = '';
+  for (var i = 0; i < bytes.length; i += 32768)
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  return btoa(out);
+}
+function geometryFromBase64(b64){
+  var bin = atob(b64);
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (bytes.byteLength % 36 !== 0) throw new Error('Bad imported geometry.');
+  var positions = new Float32Array(bytes.buffer);
+  var geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+/* includeGeometry is only for Export: undo snapshots stay small and refer
+   to the in-session geometry cache by importId instead */
+function serialize(includeGeometry){
+  return JSON.stringify({app:'3d-modeling-studio', version:1, objects: objects.map(function(m){
+    var spec = {
+      kind:m.userData.kind, name:m.userData.name,
+      pos:m.position.toArray(), rot:[m.rotation.x,m.rotation.y,m.rotation.z],
+      baseScale:m.userData.baseScale, uniform:m.userData.uniform,
+      color:'#'+m.material.color.getHexString(),
+      rough:m.material.roughness, metal:m.material.metalness,
+      wire:m.material.wireframe, emissive:m.userData.emissive,
+      importId:m.userData.importId, sourceUrl:m.userData.sourceUrl
+    };
+    if (includeGeometry && m.userData.kind === 'imported')
+      spec.geometryData = geometryToBase64(m.geometry);
+    return spec;
+  })});
+}
+function deserialize(json){
+  var data = JSON.parse(json);
+  if (!data || !Array.isArray(data.objects)) throw new Error('Not a scene file.');
+  clearScene();
+  counters = {};
+  var missingImported = 0;
+  data.objects.forEach(function(spec){
+    if (!KINDS[spec.kind]) return;
+    if (spec.kind === 'imported'){
+      if (spec.geometryData){
+        try {
+          spec.importId = spec.importId || ('imp' + (++importSeq));
+          if (!importedGeometries[spec.importId])
+            importedGeometries[spec.importId] = geometryFromBase64(spec.geometryData);
+        } catch(e){ missingImported++; return; }
+      } else if (!importedGeometries[spec.importId]){
+        missingImported++; return;
+      }
+    }
+    makeObject(spec);
+    /* keep auto-numbering ahead of restored names */
+    var m = /(\d+)$/.exec(spec.name||'');
+    if (m) counters[spec.kind] = Math.max(counters[spec.kind]||0, parseInt(m[1],10));
+  });
+  select(objects.length ? objects[objects.length-1] : null);
+  refreshList();
+  if (missingImported)
+    showErr(missingImported + ' imported model' + (missingImported === 1 ? '' : 's') +
+      ' could not be restored from that scene file. Re-export the scene to include imported models.');
+  return missingImported;
+}
+var history = [];
+var undoBtn = document.getElementById('undoBtn');
+function pushHistory(){
+  history.push(serialize());
+  if (history.length > 40) history.shift();
+  undoBtn.disabled = false;
+}
+undoBtn.addEventListener('click', function(){
+  if (!history.length) return;
+  var prev = history.pop();
+  undoBtn.disabled = history.length === 0;
+  try { deserialize(prev); } catch(e){ showErr('Undo failed: ' + e.message); }
+});
+
+/* ---------------- presets ---------------- */
+var PRESETS = [
+  {id:'sculpture', name:'Abstract sculpture', sub:'Knot, ring & friends on a plinth', dot:'#ff8438', parts:[
+    {kind:'cylinder', name:'Plinth', pos:[0,0.21,0], baseScale:[2.3,0.35,2.3], color:'#454f5e', rough:0.6, metal:0.25},
+    {kind:'knot', name:'Knot', pos:[0,1.6,0], uniform:1.3, color:'#ff8438', rough:0.3, metal:0.2},
+    {kind:'sphere', name:'Orb', pos:[-1.7,0.62,0.6], color:'#2ec4b6', rough:0.25, metal:0.1},
+    {kind:'cone', name:'Spike', pos:[1.75,0.85,-0.35], baseScale:[1,1.35,1], color:'#e8e0d0', rough:0.55, metal:0},
+    {kind:'torus', name:'Ring', pos:[1.45,1.2,0.85], rot:[0.5,0.7,0], color:'#5b8cff', rough:0.3, metal:0.35},
+    {kind:'cube', name:'Block', pos:[-1.6,0.5,-0.95], rot:[0,0.5,0], color:'#9b7ede', rough:0.45, metal:0.05}
+  ]},
+  {id:'rocket', name:'Rocket', sub:'Capsule body, fins and flame', dot:'#e84a6f', parts:[
+    {kind:'capsule', name:'Body', pos:[0,2.05,0], baseScale:[1,1.55,1], color:'#eef1f5', rough:0.35, metal:0.15},
+    {kind:'cone', name:'Nose', pos:[0,3.72,0], baseScale:[0.95,0.95,0.95], color:'#e84a6f', rough:0.4, metal:0.1},
+    {kind:'sphere', name:'Window', pos:[0,2.55,0.34], uniform:0.55, color:'#1d3a5f', rough:0.12, metal:0.4},
+    {kind:'cylinder', name:'Band', pos:[0,1.25,0], baseScale:[1.06,0.2,1.06], color:'#e84a6f', rough:0.4, metal:0.1},
+    {kind:'cube', name:'Fin left', pos:[-0.66,0.95,0], rot:[0,0,0.38], baseScale:[0.13,1.05,0.55], color:'#e84a6f', rough:0.45, metal:0.05},
+    {kind:'cube', name:'Fin right', pos:[0.66,0.95,0], rot:[0,0,-0.38], baseScale:[0.13,1.05,0.55], color:'#e84a6f', rough:0.45, metal:0.05},
+    {kind:'cube', name:'Fin back', pos:[0,0.95,-0.66], rot:[-0.38,0,0], baseScale:[0.55,1.05,0.13], color:'#e84a6f', rough:0.45, metal:0.05},
+    {kind:'cone', name:'Flame', pos:[0,0.42,0], rot:[0,0,Math.PI], baseScale:[0.68,0.85,0.68], color:'#f2a33c', rough:0.5, metal:0, emissive:'#c65a00'}
+  ]},
+  {id:'lamp', name:'Table lamp', sub:'Brass stem, teal shade, warm bulb', dot:'#2ec4b6', parts:[
+    {kind:'cylinder', name:'Base', pos:[0,0.14,0], baseScale:[1.6,0.24,1.6], color:'#333a45', rough:0.4, metal:0.6},
+    {kind:'cylinder', name:'Stem', pos:[0,1.35,0], baseScale:[0.17,2.2,0.17], color:'#c9973f', rough:0.3, metal:0.9},
+    {kind:'sphere', name:'Joint', pos:[0,2.62,0], uniform:0.34, color:'#c9973f', rough:0.3, metal:0.9},
+    {kind:'shade', name:'Shade', pos:[0,3.05,0], baseScale:[1.55,1.25,1.55], color:'#1f8a80', rough:0.6, metal:0.05},
+    {kind:'sphere', name:'Bulb', pos:[0,2.62,0], uniform:0.52, color:'#ffd9a0', rough:0.4, metal:0, emissive:'#ff9d2e'}
+  ]},
+  {id:'castle', name:'Castle tower', sub:'Stone keep, roofs and a flag', dot:'#7ac74f', parts:[
+    {kind:'cylinder', name:'Ground', pos:[0,0.15,0], baseScale:[3.6,0.25,3.6], color:'#4d7c5f', rough:0.9, metal:0},
+    {kind:'cylinder', name:'Keep', pos:[0,1.72,0], baseScale:[1.7,2.4,1.7], color:'#9aa3ad', rough:0.85, metal:0},
+    {kind:'cone', name:'Roof', pos:[0,4.12,0], baseScale:[1.95,1.7,1.95], color:'#c25e3a', rough:0.7, metal:0},
+    {kind:'cylinder', name:'Side tower', pos:[-1.7,1.3,0.35], baseScale:[1.0,1.75,1.0], color:'#8b95a5', rough:0.85, metal:0},
+    {kind:'cone', name:'Side roof', pos:[-1.7,3.05,0.35], baseScale:[1.18,1.25,1.18], color:'#c25e3a', rough:0.7, metal:0},
+    {kind:'cube', name:'Door', pos:[0,0.78,0.82], baseScale:[0.55,1.0,0.14], color:'#6b4a2f', rough:0.8, metal:0},
+    {kind:'cube', name:'Window', pos:[0,2.25,0.83], baseScale:[0.34,0.52,0.12], color:'#ffd9a0', rough:0.4, metal:0, emissive:'#c47b12'},
+    {kind:'cylinder', name:'Flag pole', pos:[0,5.45,0], baseScale:[0.07,1.0,0.07], color:'#454f5e', rough:0.5, metal:0.5},
+    {kind:'cube', name:'Flag', pos:[0.38,5.78,0], baseScale:[0.68,0.36,0.04], color:'#ff8438', rough:0.6, metal:0}
+  ]}
+];
+function loadPreset(preset, record){
+  if (record) pushHistory();
+  clearScene();
+  counters = {};
+  preset.parts.forEach(function(p){ makeObject(JSON.parse(JSON.stringify(p))); });
+  select(objects[1] || objects[0] || null);
+  refreshList();
+}
+
+/* ---------------- add shapes UI ---------------- */
+var SHAPE_ICONS = {
+  cube:'<rect x="5" y="5" width="14" height="14" rx="1.5"/>',
+  sphere:'<circle cx="12" cy="12" r="7.5"/><ellipse cx="12" cy="12" rx="7.5" ry="3"/>',
+  cylinder:'<ellipse cx="12" cy="5.5" rx="6.5" ry="2.6"/><path d="M5.5 5.5v13c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-13"/>',
+  cone:'<path d="M12 3.5 19 18.5H5L12 3.5Z"/><ellipse cx="12" cy="18.5" rx="7" ry="2.2"/>',
+  pyramid:'<path d="M12 3.5 20 19H4L12 3.5ZM12 3.5 12 19M4 19l8-3 8 3"/>',
+  torus:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.4"/>',
+  capsule:'<rect x="7" y="3.5" width="10" height="17" rx="5"/>',
+  knot:'<path d="M7 7c4-3 10 1 10 5S11 20 7 17 4 10 7 7ZM17 7c-4 3-10 6-10 10"/>',
+  vase:'<path d="M9.5 3.5h5M10 3.5c0 3-2.5 4-2.5 7.5 0 4.5 2 9.5 4.5 9.5s4.5-5 4.5-9.5C16.5 7.5 14 6.5 14 3.5"/>'
+};
+var shapeGrid = document.getElementById('shapeGrid');
+['cube','sphere','cylinder','cone','pyramid','torus','capsule','knot','vase'].forEach(function(kind){
+  var b = document.createElement('button');
+  b.className = 'shape';
+  b.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">' + SHAPE_ICONS[kind] + '</svg>' + KINDS[kind].label;
+  b.addEventListener('click', function(){ addShape(kind); });
+  shapeGrid.appendChild(b);
+});
+var SPAWN = [[0,0],[1.7,0.4],[-1.7,0.4],[0.6,1.7],[-0.8,1.6],[1.6,-1.2],[-1.6,-1.2],[0,-1.8]];
+function addShape(kind){
+  pushHistory();
+  var spot = SPAWN[objects.length % SPAWN.length];
+  var color = PALETTE[objects.length % PALETTE.length];
+  var mesh = makeObject({kind:kind, pos:[spot[0], KINDS[kind].y, spot[1]], color:color});
+  select(mesh);
+  refreshList();
+}
+
+var presetList = document.getElementById('presetList');
+PRESETS.forEach(function(p){
+  var b = document.createElement('button');
+  b.className = 'preset';
+  b.innerHTML = '<span class="dot" style="background:' + p.dot + '"></span><span>' + p.name + '<small>' + p.sub + '</small></span>';
+  b.addEventListener('click', function(){ loadPreset(p, true); });
+  presetList.appendChild(b);
+});
+
+/* ---------------- object list ---------------- */
+var objList = document.getElementById('objList');
+var objCount = document.getElementById('objCount');
+function refreshList(){
+  objCount.textContent = objects.length ? objects.length + (objects.length===1 ? ' part' : ' parts') : '';
+  objList.innerHTML = '';
+  if (!objects.length){
+    objList.innerHTML = '<p class="empty">Nothing here yet. Add a shape above, or start from a scene.</p>';
+    return;
+  }
+  objects.forEach(function(m){
+    var b = document.createElement('button');
+    b.className = 'obj' + (m === selected ? ' sel' : '');
+    b.innerHTML = '<span class="dot" style="background:#' + m.material.color.getHexString() + '"></span>' + esc(m.userData.name);
+    b.addEventListener('click', function(){ select(m); });
+    objList.appendChild(b);
+  });
+}
+
+/* ---------------- inspector ---------------- */
+var inspector = document.getElementById('inspector');
+var pendingHistory = null;
+function armHistory(){ if (pendingHistory === null) pendingHistory = serialize(); }
+function commitHistory(){
+  if (pendingHistory !== null && pendingHistory !== serialize()){
+    history.push(pendingHistory);
+    if (history.length > 40) history.shift();
+    undoBtn.disabled = false;
+  }
+  pendingHistory = null;
+}
+
+function sliderRow(id, label, min, max, step, value, fmt){
+  return '<div class="slider"><label for="' + id + '">' + label + '</label>' +
+    '<input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + esc(value) + '">' +
+    '<output id="' + id + 'Val">' + fmt(value) + '</output></div>';
+}
+var fmt2 = function(v){ return Number(v).toFixed(2).replace(/^-0\.00$/,'0.00'); };
+var fmtDeg = function(v){ return Math.round(v) + '°'; };
+var fmtPct = function(v){ return Math.round(v*100) + '%'; };
+
+function renderInspector(){
+  if (!selected){
+    inspector.innerHTML = '<h2>Inspector</h2><p class="empty">Select an object in the scene or the object list to move, resize, rotate and recolor it.</p>';
+    return;
+  }
+  var m = selected, hex = '#' + m.material.color.getHexString();
+  var deg = function(r){ return Math.round(r * 180 / Math.PI); };
+  var html = '<h2>Inspector</h2>' +
+    '<p class="selname">' + esc(m.userData.name) + '</p>' +
+    '<p class="selkind">' + KINDS[m.userData.kind].label +
+      (m.userData.sourceUrl ? ' &middot; <a href="' + esc(m.userData.sourceUrl) + '" target="_blank" rel="noopener">View on Printables</a>' : '') +
+    '</p>' +
+    '<div class="rowbtns"><button class="abtn" id="dupBtn">Duplicate</button>' +
+    '<button class="abtn danger" id="delBtn">Delete</button></div>' +
+    '<h2>Position</h2>' +
+    sliderRow('posX','Left–right',-6,6,0.05,m.position.x,fmt2) +
+    sliderRow('posY','Height',0,6,0.05,m.position.y,fmt2) +
+    sliderRow('posZ','Front–back',-6,6,0.05,m.position.z,fmt2) +
+    '<h2>Size &amp; rotation</h2>' +
+    sliderRow('scale','Scale',0.25,2.6,0.02,m.userData.uniform,fmt2) +
+    sliderRow('rotY','Spin',-180,180,1,deg(m.rotation.y),fmtDeg) +
+    sliderRow('rotX','Tilt',-180,180,1,deg(m.rotation.x),fmtDeg) +
+    sliderRow('rotZ','Roll',-180,180,1,deg(m.rotation.z),fmtDeg) +
+    '<h2>Material</h2><div class="swatches" id="swatches">';
+  PALETTE.forEach(function(c){
+    html += '<button class="sw' + (c.toLowerCase()===hex ? ' on' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="Color ' + c + '"></button>';
+  });
+  html += '<span class="custom" title="Custom color"><input type="color" id="customColor" value="' + hex + '" aria-label="Custom color"></span></div>' +
+    sliderRow('rough','Roughness',0,1,0.02,m.material.roughness,fmtPct) +
+    sliderRow('metal','Metalness',0,1,0.02,m.material.metalness,fmtPct) +
+    '<button class="toggle' + (m.material.wireframe ? ' on' : '') + '" id="wireBtn" aria-pressed="' + m.material.wireframe + '">Wireframe<span class="pill"></span></button>';
+  inspector.innerHTML = html;
+
+  function bind(id, fmt, apply){
+    var input = document.getElementById(id), out = document.getElementById(id + 'Val');
+    input.addEventListener('pointerdown', armHistory);
+    input.addEventListener('focus', armHistory);
+    input.addEventListener('input', function(){
+      var v = parseFloat(input.value);
+      out.textContent = fmt(v);
+      apply(v);
+    });
+    input.addEventListener('change', commitHistory);
+  }
+  bind('posX', fmt2, function(v){ m.position.x = v; });
+  bind('posY', fmt2, function(v){ m.position.y = v; });
+  bind('posZ', fmt2, function(v){ m.position.z = v; });
+  bind('scale', fmt2, function(v){ m.userData.uniform = v; applyScale(m); });
+  bind('rotY', fmtDeg, function(v){ m.rotation.y = v * Math.PI/180; });
+  bind('rotX', fmtDeg, function(v){ m.rotation.x = v * Math.PI/180; });
+  bind('rotZ', fmtDeg, function(v){ m.rotation.z = v * Math.PI/180; });
+  bind('rough', fmtPct, function(v){ m.material.roughness = v; });
+  bind('metal', fmtPct, function(v){ m.material.metalness = v; });
+
+  document.getElementById('swatches').addEventListener('click', function(e){
+    var b = e.target.closest('.sw'); if (!b) return;
+    pushHistory();
+    m.material.color.set(b.dataset.color);
+    renderInspector(); refreshList();
+  });
+  var custom = document.getElementById('customColor');
+  custom.addEventListener('pointerdown', armHistory);
+  custom.addEventListener('input', function(){ m.material.color.set(custom.value); });
+  custom.addEventListener('change', function(){ commitHistory(); renderInspector(); refreshList(); });
+
+  document.getElementById('wireBtn').addEventListener('click', function(){
+    pushHistory();
+    m.material.wireframe = !m.material.wireframe;
+    renderInspector();
+  });
+  document.getElementById('dupBtn').addEventListener('click', duplicateSelected);
+  document.getElementById('delBtn').addEventListener('click', deleteSelected);
+}
+
+function duplicateSelected(){
+  if (!selected) return;
+  pushHistory();
+  var m = selected;
+  var copy = makeObject({
+    kind:m.userData.kind,
+    pos:[m.position.x + 0.9, m.position.y, m.position.z + 0.4],
+    rot:[m.rotation.x, m.rotation.y, m.rotation.z],
+    baseScale:m.userData.baseScale.slice(), uniform:m.userData.uniform,
+    color:'#'+m.material.color.getHexString(),
+    rough:m.material.roughness, metal:m.material.metalness,
+    wire:m.material.wireframe, emissive:m.userData.emissive,
+    importId:m.userData.importId, sourceUrl:m.userData.sourceUrl
+  });
+  select(copy);
+  refreshList();
+}
+function deleteSelected(){
+  if (!selected) return;
+  pushHistory();
+  removeObject(selected);
+  select(objects.length ? objects[objects.length-1] : null);
+  refreshList();
+}
+document.addEventListener('keydown', function(e){
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  var overlay = document.getElementById('printablesOverlay');
+  if (overlay && !overlay.hidden) return;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selected){ e.preventDefault(); deleteSelected(); }
+  if ((e.key === 'd' || e.key === 'D') && selected && !e.metaKey && !e.ctrlKey) duplicateSelected();
+});
+
+/* ---------------- selection ---------------- */
+function select(mesh){
+  selected = mesh;
+  if (selBox){ scene.remove(selBox); selBox.geometry.dispose(); selBox = null; }
+  if (mesh){
+    selBox = new THREE.BoxHelper(mesh, 0xffb020);
+    selBox.material.depthTest = false;
+    selBox.renderOrder = 10;
+    scene.add(selBox);
+  }
+  renderInspector();
+  refreshList();
+}
+var raycaster = new THREE.Raycaster();
+function castRay(e){
+  var rect = renderer.domElement.getBoundingClientRect();
+  var ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+}
+function pickObject(e){
+  castRay(e);
+  var hits = raycaster.intersectObjects(objects, false);
+  return hits.length ? hits[0] : null;
+}
+function syncPositionInputs(mesh){
+  if (selected !== mesh) return;
+  [['posX', mesh.position.x], ['posY', mesh.position.y], ['posZ', mesh.position.z]].forEach(function(pair){
+    var input = document.getElementById(pair[0]);
+    var out = document.getElementById(pair[0] + 'Val');
+    if (input) input.value = pair[1];
+    if (out) out.textContent = fmt2(pair[1]);
+  });
+}
+
+/* Dragging an object slides it along a horizontal plane at its own height
+   (Shift-drag lifts/lowers it instead). Dragging empty space still orbits:
+   OrbitControls receives the pointerdown first, and we only disable it for
+   the duration of an object drag so the camera stays put. */
+var drag = null;
+var pointersDown = {};
+function endDrag(restore){
+  if (!drag) return;
+  if (restore){
+    drag.mesh.position.copy(drag.startPos);
+    syncPositionInputs(drag.mesh);
+    if (drag.armed) pendingHistory = null;
+  } else if (drag.moved && drag.armed){
+    commitHistory();
+  }
+  drag = null;
+  renderer.domElement.classList.remove('dragging');
+  if (!Object.keys(pointersDown).length) controls.enabled = true;
+}
+renderer.domElement.addEventListener('pointerdown', function(e){
+  pointersDown[e.pointerId] = true;
+  if (drag){ /* a second finger cancels the drag; orbit stays off until all lift */
+    endDrag(false);
+    controls.enabled = false;
+    return;
+  }
+  if (e.button !== 0) return; /* right/middle buttons keep orbit pan/zoom */
+  var hit = pickObject(e);
+  if (!hit) return;
+  var mesh = hit.object;
+  select(mesh);
+  var rect = renderer.domElement.getBoundingClientRect();
+  var plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -mesh.position.y);
+  var planeHit = new THREE.Vector3();
+  var offset = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(plane, planeHit)) offset.copy(mesh.position).sub(planeHit);
+  drag = {
+    mesh: mesh,
+    pointerId: e.pointerId,
+    startX: e.clientX, startY: e.clientY,
+    startPos: mesh.position.clone(),
+    plane: plane, offset: offset,
+    vertical: !!e.shiftKey,
+    worldPerPixel: 2 * camera.position.distanceTo(mesh.position) *
+      Math.tan(camera.fov * Math.PI / 360) / Math.max(rect.height, 1),
+    moved: false, armed: false
+  };
+  controls.enabled = false;
+  renderer.domElement.classList.add('dragging');
+});
+window.addEventListener('pointermove', function(e){
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (objects.indexOf(drag.mesh) === -1){ endDrag(false); return; }
+  if (!drag.moved){
+    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+    drag.moved = true;
+    pendingHistory = serialize(); /* snapshot the pre-drag scene for one undo entry */
+    drag.armed = true;
+  }
+  if (drag.vertical){
+    drag.mesh.position.y = Math.min(6, Math.max(0,
+      drag.startPos.y - (e.clientY - drag.startY) * drag.worldPerPixel));
+  } else {
+    castRay(e);
+    var planeHit = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(drag.plane, planeHit)){
+      drag.mesh.position.x = Math.min(6, Math.max(-6, planeHit.x + drag.offset.x));
+      drag.mesh.position.z = Math.min(6, Math.max(-6, planeHit.z + drag.offset.z));
+    }
+  }
+  syncPositionInputs(drag.mesh);
+});
+function releasePointer(e){
+  delete pointersDown[e.pointerId];
+  if (drag && e.pointerId === drag.pointerId) endDrag(false);
+  else if (!drag && !Object.keys(pointersDown).length) controls.enabled = true;
+}
+window.addEventListener('pointerup', releasePointer);
+window.addEventListener('pointercancel', releasePointer);
+window.addEventListener('blur', function(){ pointersDown = {}; endDrag(false); controls.enabled = true; });
+document.addEventListener('keydown', function(e){
+  if (e.key === 'Escape' && drag) endDrag(true);
+});
+/* "move" cursor over draggable objects */
+renderer.domElement.addEventListener('pointermove', function(e){
+  if (drag || e.buttons || e.pointerType === 'touch') return;
+  renderer.domElement.style.cursor = pickObject(e) ? 'move' : '';
+});
+
+/* ---------------- view tools ---------------- */
+var spinBtn = document.getElementById('spinBtn');
+var gridBtn = document.getElementById('gridBtn');
+function setSpin(on){
+  controls.autoRotate = on;
+  spinBtn.classList.toggle('on', on);
+}
+spinBtn.addEventListener('click', function(){ setSpin(!controls.autoRotate); });
+controls.addEventListener('start', function(){ if (controls.autoRotate) setSpin(false); });
+gridBtn.addEventListener('click', function(){
+  grid.visible = !grid.visible;
+  gridBtn.classList.toggle('on', grid.visible);
+});
+document.getElementById('camBtn').addEventListener('click', function(){
+  camera.position.copy(CAM_HOME);
+  controls.target.set(0, 1.3, 0);
+});
+
+/* ---------------- model file parsers (STL / OBJ / 3MF) ---------------- */
+/* model-parsers:start */
+function parseSTL(buffer){
+  var view = new DataView(buffer);
+  var triCount = buffer.byteLength >= 84 ? view.getUint32(80, true) : 0;
+  function parseBinary(){
+    var pos = new Float32Array(triCount * 9);
+    for (var i = 0; i < triCount; i++){
+      var base = 84 + i * 50 + 12; /* skip the facet normal */
+      for (var j = 0; j < 9; j++) pos[i * 9 + j] = view.getFloat32(base + j * 4, true);
+    }
+    return pos;
+  }
+  if (triCount > 0 && 84 + triCount * 50 === buffer.byteLength) return parseBinary();
+  var text = new TextDecoder().decode(buffer);
+  var verts = [];
+  var re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g, m;
+  while ((m = re.exec(text)) !== null) verts.push(parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]));
+  if (verts.length >= 9 && verts.length % 9 === 0) return new Float32Array(verts);
+  if (triCount > 0 && 84 + triCount * 50 <= buffer.byteLength) return parseBinary();
+  throw new Error('That STL file could not be read.');
+}
+function parseOBJ(text){
+  var verts = [], pos = [];
+  text.split(/\r?\n/).forEach(function(line){
+    var parts = line.trim().split(/\s+/);
+    if (parts[0] === 'v' && parts.length >= 4){
+      verts.push(parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3]));
+    } else if (parts[0] === 'f' && parts.length >= 4){
+      var idx = parts.slice(1).map(function(p){
+        var n = parseInt(p.split('/')[0], 10);
+        return n < 0 ? verts.length / 3 + n : n - 1;
+      });
+      for (var i = 1; i + 1 < idx.length; i++){
+        [idx[0], idx[i], idx[i + 1]].forEach(function(vi){
+          if (vi < 0 || vi * 3 + 2 >= verts.length) throw new Error('That OBJ file could not be read.');
+          pos.push(verts[vi * 3], verts[vi * 3 + 1], verts[vi * 3 + 2]);
+        });
+      }
+    }
+  });
+  if (pos.length < 9) throw new Error('That OBJ file contains no faces.');
+  return new Float32Array(pos);
+}
+function parseTransform(s){
+  var identity = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+  if (!s) return identity;
+  var nums = s.trim().split(/\s+/).map(parseFloat);
+  return (nums.length === 12 && nums.every(isFinite)) ? nums : identity;
+}
+function multiplyTransform(a, b){ /* apply a, then b (3MF row-vector matrices) */
+  var A = [[a[0],a[1],a[2],0],[a[3],a[4],a[5],0],[a[6],a[7],a[8],0],[a[9],a[10],a[11],1]];
+  var B = [[b[0],b[1],b[2],0],[b[3],b[4],b[5],0],[b[6],b[7],b[8],0],[b[9],b[10],b[11],1]];
+  var C = [[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]];
+  for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++)
+    for (var k = 0; k < 4; k++) C[i][j] += A[i][k] * B[k][j];
+  return [C[0][0],C[0][1],C[0][2], C[1][0],C[1][1],C[1][2],
+          C[2][0],C[2][1],C[2][2], C[3][0],C[3][1],C[3][2]];
+}
+async function parse3MF(buffer){
+  var view = new DataView(buffer);
+  var eocd = -1;
+  for (var i = buffer.byteLength - 22; i >= Math.max(0, buffer.byteLength - 65558); i--){
+    if (view.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('That 3MF file could not be read.');
+  var count = view.getUint16(eocd + 10, true);
+  var offset = view.getUint32(eocd + 16, true);
+  var entries = {};
+  for (var n = 0; n < count; n++){
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    var method = view.getUint16(offset + 10, true);
+    var compSize = view.getUint32(offset + 20, true);
+    var nameLen = view.getUint16(offset + 28, true);
+    var extraLen = view.getUint16(offset + 30, true);
+    var commentLen = view.getUint16(offset + 32, true);
+    var localOffset = view.getUint32(offset + 42, true);
+    var name = new TextDecoder().decode(new Uint8Array(buffer, offset + 46, nameLen));
+    entries[name] = {method: method, compSize: compSize, localOffset: localOffset};
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  var modelName = entries['3D/3dmodel.model'] ? '3D/3dmodel.model'
+    : Object.keys(entries).filter(function(k){ return /\.model$/i.test(k); })[0];
+  if (!modelName) throw new Error('That 3MF file contains no model.');
+  var entry = entries[modelName];
+  var lo = entry.localOffset;
+  if (view.getUint32(lo, true) !== 0x04034b50) throw new Error('That 3MF file could not be read.');
+  var dataStart = lo + 30 + view.getUint16(lo + 26, true) + view.getUint16(lo + 28, true);
+  var comp = new Uint8Array(buffer, dataStart, entry.compSize);
+  var xmlBytes;
+  if (entry.method === 0){
+    xmlBytes = comp;
+  } else if (entry.method === 8 && typeof DecompressionStream !== 'undefined'){
+    var stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    xmlBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  } else {
+    throw new Error('That 3MF file uses a compression this browser cannot open.');
+  }
+  var doc = new DOMParser().parseFromString(new TextDecoder().decode(xmlBytes), 'text/xml');
+  var objectsById = {}, items = [];
+  Array.prototype.forEach.call(doc.getElementsByTagName('*'), function(el){
+    if (el.localName === 'item')
+      items.push({objectid: el.getAttribute('objectid'), transform: parseTransform(el.getAttribute('transform'))});
+    if (el.localName !== 'object') return;
+    var obj = {mesh: null, components: []};
+    Array.prototype.forEach.call(el.children, function(child){
+      if (child.localName === 'mesh'){
+        var verts = [], tris = [];
+        Array.prototype.forEach.call(child.getElementsByTagName('*'), function(node){
+          if (node.localName === 'vertex')
+            verts.push(parseFloat(node.getAttribute('x')), parseFloat(node.getAttribute('y')), parseFloat(node.getAttribute('z')));
+          else if (node.localName === 'triangle')
+            tris.push(parseInt(node.getAttribute('v1'), 10), parseInt(node.getAttribute('v2'), 10), parseInt(node.getAttribute('v3'), 10));
+        });
+        obj.mesh = {verts: verts, tris: tris};
+      } else if (child.localName === 'components'){
+        Array.prototype.forEach.call(child.children, function(compEl){
+          if (compEl.localName === 'component')
+            obj.components.push({objectid: compEl.getAttribute('objectid'), transform: parseTransform(compEl.getAttribute('transform'))});
+        });
+      }
+    });
+    objectsById[el.getAttribute('id')] = obj;
+  });
+  var pos = [];
+  function expand(id, matrix, depth, stack){
+    var obj = objectsById[id];
+    if (!obj || depth > 20 || stack[id]) return;
+    stack[id] = true;
+    if (obj.mesh){
+      var verts = obj.mesh.verts, tris = obj.mesh.tris;
+      for (var t = 0; t + 2 < tris.length; t += 3){
+        for (var v = 0; v < 3; v++){
+          var vi = tris[t + v] * 3;
+          if (vi < 0 || vi + 2 >= verts.length) continue;
+          var x = verts[vi], y = verts[vi + 1], z = verts[vi + 2];
+          pos.push(x * matrix[0] + y * matrix[3] + z * matrix[6] + matrix[9],
+                   x * matrix[1] + y * matrix[4] + z * matrix[7] + matrix[10],
+                   x * matrix[2] + y * matrix[5] + z * matrix[8] + matrix[11]);
+        }
+        if (pos.length > 9000000) throw new Error('That model is too detailed to import here.');
+      }
+    }
+    obj.components.forEach(function(c){
+      expand(c.objectid, multiplyTransform(c.transform, matrix), depth + 1, stack);
+    });
+    delete stack[id];
+  }
+  if (items.length){
+    items.forEach(function(item){ expand(item.objectid, item.transform, 0, {}); });
+  } else {
+    Object.keys(objectsById).forEach(function(id){
+      if (objectsById[id].mesh) expand(id, parseTransform(null), 0, {});
+    });
+  }
+  if (pos.length < 9) throw new Error('That 3MF file contains no printable mesh.');
+  return new Float32Array(pos);
+}
+function decimatePositions(pos, targetTris){
+  if (pos.length / 9 <= targetTris) return pos;
+  var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (var i = 0; i < pos.length; i += 3)
+    for (var a = 0; a < 3; a++){
+      if (pos[i + a] < min[a]) min[a] = pos[i + a];
+      if (pos[i + a] > max[a]) max[a] = pos[i + a];
+    }
+  var maxDim = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) || 1;
+  var divisionsList = [128, 96, 72, 54, 40, 30, 22, 16];
+  for (var d = 0; d < divisionsList.length; d++){
+    var cell = maxDim / divisionsList[d];
+    var clusters = Object.create(null), reps = [], out = [], seenTris = Object.create(null);
+    for (var t = 0; t < pos.length; t += 9){
+      var ids = [];
+      for (var v = 0; v < 3; v++){
+        var x = pos[t + v * 3], y = pos[t + v * 3 + 1], z = pos[t + v * 3 + 2];
+        var key = Math.floor((x - min[0]) / cell) +
+                  Math.floor((y - min[1]) / cell) * 256 +
+                  Math.floor((z - min[2]) / cell) * 65536;
+        var id = clusters[key];
+        if (id === undefined){
+          id = reps.length / 3;
+          clusters[key] = id;
+          reps.push(x, y, z);
+        }
+        ids.push(id);
+      }
+      if (ids[0] === ids[1] || ids[1] === ids[2] || ids[0] === ids[2]) continue;
+      var triKey = ids.slice().sort(function(p, q){ return p - q; }).join(',');
+      if (seenTris[triKey]) continue;
+      seenTris[triKey] = true;
+      ids.forEach(function(id){ out.push(reps[id * 3], reps[id * 3 + 1], reps[id * 3 + 2]); });
+    }
+    if (out.length / 9 <= targetTris || d === divisionsList.length - 1)
+      return new Float32Array(out);
+  }
+  return pos;
+}
+function normalizePositions(pos, zUp, targetTris){
+  if (!pos || pos.length < 9) throw new Error('That model contains no faces.');
+  var out = new Float32Array(pos.length);
+  var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (var i = 0; i < pos.length; i += 3){
+    var x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (!isFinite(x) || !isFinite(y) || !isFinite(z))
+      throw new Error('That model file could not be read.');
+    /* STL and 3MF are Z-up; the studio is Y-up */
+    var p = zUp ? [x, z, -y] : [x, y, z];
+    out[i] = p[0]; out[i + 1] = p[1]; out[i + 2] = p[2];
+    for (var a = 0; a < 3; a++){
+      if (p[a] < min[a]) min[a] = p[a];
+      if (p[a] > max[a]) max[a] = p[a];
+    }
+  }
+  var maxDim = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+  if (!(maxDim > 0)) throw new Error('That model has no size.');
+  var scale = 2.6 / maxDim;
+  var cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2;
+  for (var j = 0; j < out.length; j += 3){
+    out[j] = (out[j] - cx) * scale;
+    out[j + 1] = (out[j + 1] - min[1]) * scale;
+    out[j + 2] = (out[j + 2] - cz) * scale;
+  }
+  return decimatePositions(out, targetTris);
+}
+async function parseModelBuffer(buffer, filename){
+  var ext = (filename.split('.').pop() || '').toLowerCase();
+  if (ext === 'stl') return {positions: parseSTL(buffer), zUp: true};
+  if (ext === 'obj') return {positions: parseOBJ(new TextDecoder().decode(buffer)), zUp: false};
+  if (ext === '3mf') return {positions: await parse3MF(buffer), zUp: true};
+  throw new Error('Only STL, 3MF and OBJ model files can be imported.');
+}
+/* model-parsers:end */
+
+function prettyFileName(filename){
+  var name = filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Imported model';
+}
+function showInfo(msg){
+  errBox.className = 'err info';
+  errBox.style.display = 'block';
+  errBox.textContent = msg;
+}
+function addImportedModel(positions, name, sourceUrl, zUp){
+  var normalized = normalizePositions(positions, zUp, SOFTWARE ? 22000 : 70000);
+  var geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(normalized, 3));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  var importId = 'imp' + (++importSeq);
+  importedGeometries[importId] = geometry;
+  pushHistory();
+  var mesh = makeObject({
+    kind: 'imported', name: (name || 'Imported model').slice(0, 60),
+    pos: [0, 0, 0], color: '#d8cfc0', rough: 0.55, metal: 0.02,
+    importId: importId, sourceUrl: sourceUrl || null
+  });
+  select(mesh);
+  refreshList();
+  return mesh;
+}
+
+/* ---------------- export / import / snapshot ---------------- */
+function download(blob, filename){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+}
+document.getElementById('exportBtn').addEventListener('click', function(){
+  download(new Blob([serialize(true)], {type:'application/json'}), '3d-scene.json');
+});
+document.getElementById('snapBtn').addEventListener('click', function(){
+  renderer.render(scene, camera);
+  renderer.domElement.toBlob(function(blob){
+    if (blob) download(blob, '3d-snapshot.png');
+  }, 'image/png');
+});
+document.getElementById('importFile').addEventListener('change', function(e){
+  var file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  file.text().then(function(text){
+    pushHistory();
+    try { if (!deserialize(text)) errBox.style.display = 'none'; }
+    catch(err){ history.pop(); undoBtn.disabled = history.length === 0; showErr('That file is not a scene exported from this studio.'); }
+  });
+});
+
+/* ---------------- import menu ---------------- */
+var importBtn = document.getElementById('importBtn');
+var importMenu = document.getElementById('importMenu');
+var modelFileInput = document.getElementById('modelFile');
+var pendingModelName = null, pendingSourceUrl = null;
+function setImportMenu(open){
+  importMenu.hidden = !open;
+  importBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+importBtn.addEventListener('click', function(){ setImportMenu(importMenu.hidden); });
+document.addEventListener('click', function(e){
+  if (!importMenu.hidden && !e.target.closest('.menuWrap')) setImportMenu(false);
+});
+document.getElementById('menuSceneFile').addEventListener('click', function(){
+  setImportMenu(false);
+  document.getElementById('importFile').click();
+});
+document.getElementById('menuModelFile').addEventListener('click', function(){
+  setImportMenu(false);
+  pendingModelName = null; pendingSourceUrl = null;
+  modelFileInput.click();
+});
+modelFileInput.addEventListener('change', function(e){
+  var file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  var name = pendingModelName, source = pendingSourceUrl;
+  pendingModelName = null; pendingSourceUrl = null;
+  importModelFile(file, name, source);
+});
+async function importModelFile(file, preferredName, sourceUrl){
+  try {
+    if (file.size > 60 * 1024 * 1024) throw new Error('That model file is larger than 60 MB.');
+    var parsed = await parseModelBuffer(await file.arrayBuffer(), file.name);
+    var name = preferredName || prettyFileName(file.name);
+    addImportedModel(parsed.positions, name, sourceUrl, parsed.zUp);
+    closePrintables();
+    showInfo('Added \u201C' + name + '\u201D to your scene. Drag it to move it, or use the inspector to resize and recolor it.');
+  } catch(err){
+    if (!printablesOverlay.hidden){
+      ptStatus.hidden = false;
+      ptStatus.textContent = err.message || 'That model file could not be imported.';
+    } else {
+      showErr(err.message || 'That model file could not be imported.');
+    }
+  }
+}
+
+/* ---------------- import from Printables ----------------
+   Printables has no public API and does not send CORS headers, so a page
+   on another site usually cannot fetch its model files directly. Try the
+   same GraphQL endpoint the Printables site uses; if the browser blocks
+   it (or the model is paid/club-only), fall back to opening the model's
+   files page and importing the downloaded STL/3MF/OBJ here. */
+var printablesOverlay = document.getElementById('printablesOverlay');
+var ptUrl = document.getElementById('ptUrl');
+var ptErr = document.getElementById('ptErr');
+var ptStatus = document.getElementById('ptStatus');
+var ptFallback = document.getElementById('ptFallback');
+var ptFallbackText = document.getElementById('ptFallbackText');
+var ptOpen = document.getElementById('ptOpen');
+var ptSubmit = document.getElementById('ptSubmit');
+var currentPrintables = null;
+
+function openPrintables(){
+  setImportMenu(false);
+  printablesOverlay.hidden = false;
+  setTimeout(function(){ ptUrl.focus(); ptUrl.select(); }, 30);
+}
+function closePrintables(){
+  if (printablesOverlay.hidden) return;
+  printablesOverlay.hidden = true;
+  importBtn.focus();
+}
+document.getElementById('menuPrintables').addEventListener('click', openPrintables);
+document.getElementById('ptClose').addEventListener('click', closePrintables);
+printablesOverlay.addEventListener('click', function(e){
+  if (e.target === printablesOverlay) closePrintables();
+});
+document.addEventListener('keydown', function(e){
+  if (e.key !== 'Escape') return;
+  if (!printablesOverlay.hidden) closePrintables();
+  else if (!importMenu.hidden){ setImportMenu(false); importBtn.focus(); }
+});
+printablesOverlay.addEventListener('keydown', function(e){
+  if (e.key !== 'Tab') return;
+  var focusable = Array.prototype.filter.call(
+    printablesOverlay.querySelectorAll('button, a[href], input'),
+    function(el){ return !el.disabled && el.offsetParent !== null; });
+  if (!focusable.length) return;
+  var first = focusable[0], last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+});
+document.getElementById('ptAddFile').addEventListener('click', function(){
+  var parsed = parsePrintablesUrl(ptUrl.value) || currentPrintables;
+  pendingModelName = parsed ? parsed.title : null;
+  pendingSourceUrl = parsed ? parsed.url : null;
+  modelFileInput.click();
+});
+
+function parsePrintablesUrl(value){
+  var v = String(value || '').trim();
+  if (!v) return null;
+  var id = null, slug = '';
+  if (/^\d+$/.test(v)){
+    id = v;
+  } else {
+    var url;
+    try { url = new URL(/^https?:\/\//i.test(v) ? v : 'https://' + v); }
+    catch(e){ return null; }
+    if (url.hostname !== 'printables.com' && url.hostname !== 'www.printables.com') return null;
+    var m = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?model\/(\d+)(?:-([^\/]+))?/i);
+    if (!m) return null;
+    id = m[1]; slug = m[2] || '';
+  }
+  var title = slug
+    ? slug.replace(/[-_]+/g, ' ').replace(/\b3d\b/i, '3D')
+    : 'Printables model ' + id;
+  title = title.charAt(0).toUpperCase() + title.slice(1);
+  var base = 'https://www.printables.com/model/' + id + (slug ? '-' + slug : '');
+  return {id: id, slug: slug, title: title, url: base, filesUrl: base + '/files'};
+}
+async function printablesGraphQL(query, variables){
+  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timer = controller ? setTimeout(function(){ controller.abort(); }, 15000) : null;
+  try {
+    var resp = await fetch('https://api.printables.com/graphql/', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({query: query, variables: variables}),
+      signal: controller ? controller.signal : undefined
+    });
+    if (!resp.ok) throw new Error('http-' + resp.status);
+    var json = await resp.json();
+    if (json.errors && json.errors.length) throw new Error('graphql');
+    return json.data;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function formatFileSize(bytes){
+  if (!bytes && bytes !== 0) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' kB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function setPtBusy(busy){
+  ptSubmit.disabled = busy;
+  ptSubmit.textContent = busy ? 'Importing\u2026' : 'Import model';
+}
+function showPrintablesFallback(parsed, err){
+  var msg;
+  if (err && err.message === 'not-found'){
+    msg = 'Printables could not find that model \u2014 it may be private, or the link may be wrong. ' +
+          'If it opens for you on Printables, download its file and add it here:';
+  } else if (err && err.message === 'no-files'){
+    msg = '\u201C' + parsed.title + '\u201D does not list an STL, 3MF or OBJ file that can be imported here. ' +
+          'Check its files on Printables:';
+  } else if (err && err.message === 'download-blocked'){
+    msg = 'Printables would not release that file for direct download \u2014 it may be a paid or club-only model. ' +
+          'If you can download it on Printables, add the file here:';
+  } else {
+    msg = 'Printables does not let other websites fetch its model files directly, so \u201C' + parsed.title +
+          '\u201D could not be downloaded automatically here. It only takes a moment by hand:';
+  }
+  ptStatus.hidden = true;
+  ptFallbackText.textContent = msg;
+  ptOpen.href = parsed.filesUrl;
+  ptFallback.hidden = false;
+}
+async function downloadPrintablesFile(parsed, file){
+  ptStatus.hidden = false;
+  ptStatus.textContent = 'Downloading ' + file.name + ' from Printables\u2026';
+  var data = await printablesGraphQL(
+    'mutation GetDownloadLink($id: ID!, $printId: ID!, $fileType: DownloadFileTypeEnum!, $source: DownloadSourceEnum!) ' +
+    '{ getDownloadLink(id: $id, printId: $printId, fileType: $fileType, source: $source) { ok output { link } } }',
+    {id: String(file.id), printId: String(parsed.id), fileType: 'stl', source: 'model_detail'});
+  var result = data && data.getDownloadLink;
+  var link = result && result.ok && result.output && result.output.link;
+  if (!link) throw new Error('download-blocked');
+  var resp = await fetch(link);
+  if (!resp.ok) throw new Error('download-blocked');
+  var parsedModel = await parseModelBuffer(await resp.arrayBuffer(), file.name);
+  addImportedModel(parsedModel.positions, parsed.title, parsed.url, parsedModel.zUp);
+  closePrintables();
+  showInfo('Imported \u201C' + parsed.title + '\u201D from Printables. Drag it to move it, or use the inspector to resize and recolor it.');
+}
+async function importFromPrintables(parsed){
+  currentPrintables = parsed;
+  ptErr.hidden = true;
+  ptFallback.hidden = true;
+  ptStatus.hidden = false;
+  ptStatus.textContent = 'Looking up \u201C' + parsed.title + '\u201D on Printables\u2026';
+  setPtBusy(true);
+  try {
+    var data = await printablesGraphQL(
+      'query ($id: ID!) { print(id: $id) { name slug stls { id name fileSize } } }',
+      {id: String(parsed.id)});
+    var print = data && data.print;
+    if (!print) throw new Error('not-found');
+    if (print.name) parsed.title = print.name;
+    if (print.slug){
+      parsed.slug = print.slug;
+      parsed.url = 'https://www.printables.com/model/' + parsed.id + '-' + print.slug;
+      parsed.filesUrl = parsed.url + '/files';
+    }
+    var files = (print.stls || []).filter(function(f){
+      return /\.(stl|3mf|obj)$/i.test(f.name || '');
+    });
+    if (!files.length) throw new Error('no-files');
+    if (files.length === 1){
+      await downloadPrintablesFile(parsed, files[0]);
+    } else {
+      ptStatus.innerHTML = '\u201C' + esc(parsed.title) + '\u201D has ' + files.length +
+        ' model files. Choose one to import:';
+      files.forEach(function(file){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ptFile';
+        b.innerHTML = '<span>' + esc(file.name) + '</span><small>' + esc(formatFileSize(file.fileSize)) + '</small>';
+        b.addEventListener('click', async function(){
+          setPtBusy(true);
+          try { await downloadPrintablesFile(parsed, file); }
+          catch(err){ showPrintablesFallback(parsed, err); }
+          setPtBusy(false);
+        });
+        ptStatus.appendChild(b);
+      });
+    }
+  } catch(err){
+    showPrintablesFallback(parsed, err);
+  }
+  setPtBusy(false);
+}
+document.getElementById('ptForm').addEventListener('submit', function(e){
+  e.preventDefault();
+  var parsed = parsePrintablesUrl(ptUrl.value);
+  if (!parsed){
+    ptErr.textContent = 'That does not look like a Printables model link. It should look like printables.com/model/3161-3d-benchy';
+    ptErr.hidden = false;
+    ptFallback.hidden = true;
+    ptStatus.hidden = true;
+    ptUrl.focus();
+    return;
+  }
+  importFromPrintables(parsed);
+});
+
+/* ---------------- sizing & loop ---------------- */
+function resize(){
+  var w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  /* pull back on narrow screens so the model still fits */
+  camera.fov = w < h ? 52 : 42;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+if (window.ResizeObserver) new ResizeObserver(resize).observe(view);
+
+var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+loadPreset(PRESETS[0], false);
+setLighting('studio');
+resize();
+if (!reduceMotion) setSpin(true);
+
+var lastRender = 0;
+function animate(now){
+  requestAnimationFrame(animate);
+  controls.update();
+  if (selBox && selected) selBox.update();
+  if (SOFTWARE && now && now - lastRender < 33) return; /* cap software rendering at ~30fps */
+  lastRender = now || 0;
+  renderer.render(scene, camera);
+}
+animate();
+}
+if (document.readyState === 'loading'){
+  document.addEventListener('DOMContentLoaded', function(){ setTimeout(init, 0); });
+} else { setTimeout(init, 0); }
+})();
+</script>
+</body>
+</html>

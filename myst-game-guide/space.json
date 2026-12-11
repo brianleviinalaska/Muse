@@ -1,0 +1,8 @@
+{
+  "description": "A game guide for Myst, with a walkthrough, puzzle solutions, ages, and tips for completing the game.",
+  "entry": "index.html",
+  "name": "Myst Game Guide",
+  "platformVersion": 15,
+  "runtime": "static",
+  "slug": "myst-game-guide"
+}

@@ -1,0 +1,9 @@
+{
+  "description": "A tech to-do list space for tracking tech tasks, with checklists and progress.",
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "Tech To-Do List",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "tech-to-do-list"
+}

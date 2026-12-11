@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Myst Game Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Public+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#dfe3dd; --bg2:#cfd6cd; --panel:#eef0ea; --panel2:#e3e7de; --ink:#1d2422; --muted:#55615c;
+  --line:#b9c1b6; --moss:#5c7052; --moss2:#43563d; --brass:#8a6f3f; --navy:#2c3e4a; --rust:#8a4f3a;
+  --chip:#e8ebe3; --shadow:0 18px 45px rgba(20,30,28,.18); --radius:18px;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#121716;--bg2:#0d1110;--panel:#1a211f;--panel2:#212a27;--ink:#e9e3d3;--muted:#a8b0a4;--line:#35413c;--moss:#93a884;--moss2:#b7c6a6;--brass:#c2a36f;--navy:#9db4c2;--rust:#c08a6e;--chip:#232d2a;--shadow:0 18px 45px rgba(0,0,0,.45)}
+}
+*{box-sizing:border-box} html{scroll-behavior:smooth}
+body{margin:0;background:linear-gradient(180deg,var(--bg),var(--bg2));color:var(--ink);font-family:"Public Sans",system-ui,sans-serif;line-height:1.55;padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+button,input,select{min-height:40px;font:inherit} button{cursor:pointer}
+a{color:var(--moss2);font-weight:700}
+.wrap{max-width:1120px;margin:0 auto;padding:0 18px 64px}
+.hero{position:relative;min-height:560px;display:flex;align-items:flex-end;overflow:hidden;background:#10181d;color:#f0ead8}
+.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 42%}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,14,16,.82) 0%,rgba(8,14,16,.52) 46%,rgba(8,14,16,.05) 78%),linear-gradient(0deg,rgba(8,14,16,.78),transparent 55%)}
+.hero-inner{position:relative;z-index:1;width:100%;max-width:1120px;margin:0 auto;padding:72px 18px 42px}
+.eyebrow{letter-spacing:.16em;text-transform:uppercase;font-size:.78rem;font-weight:800;color:#cdbb8d;margin:0 0 8px}
+h1,h2,h3{font-family:"EB Garamond",Georgia,serif;line-height:.95;margin:0}
+h1{font-size:clamp(4.6rem,13vw,9rem);font-weight:600;letter-spacing:.02em}
+.hero p.lede{font-size:clamp(1.05rem,2.4vw,1.35rem);max-width:620px;color:#e6dfca;margin:14px 0 22px}
+.hero-actions{display:flex;flex-wrap:wrap;gap:10px}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:10px 18px;font-weight:800;text-decoration:none;display:inline-flex;align-items:center;min-height:44px}
+.btn.primary{background:#5c7052;color:#fff;border-color:#5c7052}
+.btn.ghost{background:rgba(16,24,24,.55);color:#f0ead8;border-color:rgba(240,234,216,.45);backdrop-filter:blur(6px)}
+nav.toc{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.toc-inner{max-width:1120px;margin:0 auto;padding:10px 18px;display:flex;gap:8px;flex-wrap:wrap}
+.toc a{text-decoration:none;color:var(--ink);background:var(--chip);border:1px solid var(--line);padding:8px 13px;border-radius:999px;font-size:.9rem;min-height:38px;display:inline-flex;align-items:center}
+section{padding-top:44px;scroll-margin-top:76px}
+.sec-head{display:flex;justify-content:space-between;align-items:end;gap:18px;flex-wrap:wrap;margin-bottom:18px}
+h2{font-size:clamp(2.2rem,5vw,3.4rem);font-weight:600}
+.sec-head p,.muted{color:var(--muted)} .sec-head p{max-width:620px;margin:6px 0 0}
+.grid{display:grid;gap:16px}.grid2{grid-template-columns:repeat(2,1fr)}.grid4{grid-template-columns:repeat(4,1fr)}.grid3{grid-template-columns:repeat(3,1fr)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:0 8px 24px rgba(0,0,0,.06)}
+.card h3{font-size:1.65rem;margin-bottom:6px}.card p{margin:6px 0;color:var(--muted)}
+.age-card{position:relative;overflow:hidden;min-height:210px;display:flex;flex-direction:column;justify-content:flex-end}
+.age-card .num{font-family:"EB Garamond",serif;font-size:4.6rem;line-height:1;color:var(--brass);opacity:.9}
+.key{display:inline-block;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:10px;align-self:flex-start}
+.controls{display:grid;grid-template-columns:1.2fr .8fr;gap:16px;align-items:stretch}
+.seg{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.seg button{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:999px;padding:9px 15px;font-weight:800}
+.seg button[aria-pressed="true"]{background:var(--moss);color:#fff;border-color:var(--moss)}
+.search{width:100%;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:14px;padding:12px 15px;margin-top:12px}
+.solution{transition:filter .25s,opacity .25s}
+body[data-spoiler="hints"] .solution{filter:blur(7px);opacity:.55;user-select:none;pointer-events:none}
+body[data-spoiler="walk"] .hard-solution{filter:blur(7px);opacity:.55;user-select:none;pointer-events:none}
+.notice{border:1px dashed var(--brass);border-radius:14px;padding:13px 15px;background:color-mix(in srgb,var(--panel) 82%,var(--brass) 8%);margin:14px 0}
+ol.steps{margin:10px 0 0;padding-left:1.35rem} ol.steps li{margin:9px 0;padding-left:4px} ol.steps li::marker{color:var(--brass);font-weight:800}
+ul.tight{margin:8px 0;padding-left:1.2rem} ul.tight li{margin:6px 0}
+.tag{display:inline-block;font-size:.75rem;letter-spacing:.09em;text-transform:uppercase;font-weight:800;color:var(--brass);margin-bottom:6px}
+.rows{display:grid;gap:0;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--panel)}
+.row{display:grid;grid-template-columns:1fr 1.2fr;gap:14px;padding:14px 18px;border-top:1px solid var(--line)} .row:first-child{border-top:0}
+.row b{font-weight:800}.row span{color:var(--muted)}
+.code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:var(--ink)}
+.tracker{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:14px}
+.page-btn{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:14px;padding:12px;text-align:left;font-weight:700;line-height:1.3}
+.page-btn small{display:block;color:var(--muted);font-weight:600;margin-top:3px}
+.page-btn[aria-pressed="true"]{background:var(--moss);color:#fff;border-color:var(--moss)} .page-btn[aria-pressed="true"] small{color:#e7ecdf}
+.progress{height:12px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;overflow:hidden;margin-top:14px}
+.progress i{display:block;height:100%;width:0;background:var(--moss);transition:width .35s}
+.firegrid{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;max-width:430px;margin:14px 0}
+.firegrid button{aspect-ratio:1;min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);padding:0}
+.firegrid button.on{background:var(--brass);border-color:var(--brass)}
+.compass{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.dial{width:132px;height:132px;border:2px solid var(--line);border-radius:50%;display:grid;place-items:center;background:var(--panel2);position:relative;flex:0 0 auto}
+.dial b{font-family:"EB Garamond",serif;font-size:2.5rem}.dial span{position:absolute;font-size:.72rem;font-weight:800;color:var(--muted)}
+.dial .n{top:7px}.dial .s{bottom:7px}.dial .e{right:10px}.dial .w{left:10px}
+.bigseq{font-size:1.05rem;font-weight:800;letter-spacing:.04em;line-height:1.8;word-break:break-word}
+.hidden{display:none!important}
+footer{margin-top:52px;border-top:1px solid var(--line);padding-top:22px;color:var(--muted);font-size:.92rem}
+@media(max-width:820px){.grid4,.grid3{grid-template-columns:repeat(2,1fr)}.grid2,.controls{grid-template-columns:1fr}.tracker{grid-template-columns:repeat(2,1fr)}.hero{min-height:520px}}
+@media(max-width:700px){nav.toc{position:static}section{scroll-margin-top:16px}}
+@media(max-width:520px){.grid4,.grid3{grid-template-columns:1fr}.row{grid-template-columns:1fr;gap:3px}.hero-inner{padding-top:48px}.wrap{padding:0 14px 52px}.toc-inner{padding:9px 14px}.firegrid{gap:4px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+</style>
+</head>
+<body data-spoiler="walk">
+<header class="hero">
+  <img src="assets/hero.webp" alt="Painterly illustration of a misty island with a stone library tower, giant gears, a sunken ship, pillars and a rocket">
+  <div class="hero-inner">
+    <p class="eyebrow">Cyan · 1993 · Complete guide</p>
+    <h1>Myst</h1>
+    <p class="lede">Four Ages, two imprisoned brothers, and one island that explains itself only if you look — and listen — closely. Hints first, full solutions when you ask for them.</p>
+    <div class="hero-actions">
+      <a class="btn primary" href="#island">Start on Myst Island</a>
+      <a class="btn ghost" href="#vault">Jump to every code</a>
+    </div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Guide sections"><div class="toc-inner">
+  <a href="#route">Route</a><a href="#tools">Spoiler dial</a><a href="#island">Myst Island</a><a href="#mechanical">Mechanical</a>
+  <a href="#stoneship">Stoneship</a><a href="#channelwood">Channelwood</a><a href="#selenitic">Selenitic</a><a href="#endings">Endings</a><a href="#vault">Code vault</a>
+</div></nav>
+
+<main class="wrap">
+
+<section id="route">
+  <div class="sec-head"><div><span class="tag">The shape of the game</span><h2>One island, four Ages</h2></div>
+  <p>Each Age hides one red page and one blue page. You can only carry one page at a time, so every Age means two trips. Order is up to you — this order teaches the island gently.</p></div>
+  <div class="grid grid4">
+    <article class="card age-card"><div class="num">I</div><h3>Mechanical</h3><p>A rotating fortress of gears, thrones and hidden panels.</p><span class="key solution">Clock 2:40 · Gears 2-2-1</span></article>
+    <article class="card age-card"><div class="num">II</div><h3>Stoneship</h3><p>A ship split across rock, a lighthouse, and rooms below the waterline.</p><span class="key solution">Leaf · Snake · Beetle</span></article>
+    <article class="card age-card"><div class="num">III</div><h3>Channelwood</h3><p>Boardwalks and huts in the trees, powered entirely by flowing water.</p><span class="key solution">Safe 7-2-4</span></article>
+    <article class="card age-card"><div class="num">IV</div><h3>Selenitic</h3><p>A barren age of sound: five landmarks, one locked door, one maze.</p><span class="key solution">59 volts</span></article>
+  </div>
+</section>
+
+<section id="tools">
+  <div class="sec-head"><div><span class="tag">Play it your way</span><h2>Spoiler dial &amp; search</h2></div>
+  <p>Keep the mystery intact or open the vault. The dial blurs answers across the whole page instantly.</p></div>
+  <div class="controls">
+    <div class="card">
+      <h3>How much do you want to know?</h3>
+      <p id="spoiler-desc">Walkthrough: steps are visible, the hardest exact codes stay blurred.</p>
+      <div class="seg" role="group" aria-label="Spoiler level">
+        <button type="button" data-level="hints" aria-pressed="false">Gentle hints</button>
+        <button type="button" data-level="walk" aria-pressed="true">Walkthrough</button>
+        <button type="button" data-level="full" aria-pressed="false">Full solutions</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Find a puzzle</h3>
+      <p>Try “clock”, “safe”, “organ”, “maze” or “fireplace”.</p>
+      <input class="search" id="search" type="search" placeholder="Search the guide…" aria-label="Search the guide">
+      <p id="search-note" class="muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <span class="tag">Page tracker · this visit only</span>
+    <h3>Red &amp; blue pages</h3>
+    <p>Tap each page as you deliver it to its book in the library. <strong id="page-count">0 of 8 delivered.</strong></p>
+    <div class="tracker" id="tracker"></div>
+    <div class="progress" aria-hidden="true"><i id="progress-bar"></i></div>
+  </div>
+</section>
+
+<section id="island" data-search="myst island marker switches library tower rotation imager dock fore-chamber">
+  <div class="sec-head"><div><span class="tag">Hub world</span><h2>Myst Island</h2></div>
+  <p>Everything starts here, and every Age returns here. Learn the island before you leave it — its buildings <em>are</em> the puzzle boxes.</p></div>
+
+  <div class="grid grid2">
+    <article class="card" data-search="marker switches eight dock gears planetarium spaceship pool brick cabin clock">
+      <h3>First hour, in order</h3>
+      <ol class="steps">
+        <li>Read the note by the planetarium. Flip every <strong>marker switch</strong> you find to the up / green position — there are <span class="solution"><strong>8</strong></span> in total.</li>
+        <li>Enter the fore-chamber at the dock. Open the wall panel, enter <span class="solution"><strong>08</strong></span>, close it, then activate the imager to hear Atrus's message to Catherine.</li>
+        <li>In the library, put the loose red and blue pages into the matching books. Listen to Sirrus (red) and Achenar (blue) — each blames the other.</li>
+        <li>Read the four legible journals on the shelves. Sketch every diagram; they are the instruction manuals for the Ages.</li>
+        <li>Use the library map: hold the flashing tower symbol and rotate until the line turns red and stops. Each stop points at one Age's linking book.</li>
+        <li>The painting left of the bookcase opens the secret passage to the tower elevator. One ladder shows <em>where</em> the book hides, the other shows the <em>key</em> — the clue that unlocks it.</li>
+      </ol>
+    </article>
+    <article class="card" data-search="marker switch locations list">
+      <h3>The 8 marker switches</h3>
+      <p>All eight matter twice: once for the tower map, and again at the very end of the game.</p>
+      <ul class="tight">
+        <li>Dock / pier</li><li>Giant gears</li><li>Planetarium</li><li>Spaceship</li>
+        <li>Pool with stone pillars</li><li>Brick generator building</li><li>Wooden cabin</li>
+        <li>Clock tower — reachable only after you raise its bridge</li>
+      </ul>
+      <div class="notice"><strong>Notebook rule:</strong> Myst gives you no inventory screen and no journal. Write down every number, sound and symbol. Future-you, three Ages later, will be grateful.</div>
+    </article>
+  </div>
+
+  <h3 style="font-size:2rem;margin:28px 0 12px">Unlocking each Age from the island</h3>
+  <div class="grid grid2">
+    <article class="card" data-search="mechanical unlock clock tower 240 gears 221">
+      <span class="tag">To Mechanical</span><h3>The clock tower</h3>
+      <p>Rotate the tower to the gears. The key ladder gives a time and a gear setting.</p>
+      <ol class="steps solution">
+        <li>Set the clock to <strong>2:40</strong> — small wheel for hours, large wheel for minutes — and press the button to raise the bridge.</li>
+        <li>Flip the clock-tower marker switch, then enter.</li>
+        <li>Pull the middle lever twice, then <em>hold</em> the left lever until the middle number reads 2. Final reading, top to bottom: <strong>2 · 2 · 1</strong>. Right lever resets.</li>
+        <li>The giant gears by the dock open. The Mechanical book is inside.</li>
+      </ol>
+    </article>
+    <article class="card" data-search="stoneship unlock planetarium dates constellations leaf snake beetle pillars">
+      <span class="tag">To Stoneship</span><h3>The planetarium</h3>
+      <p>Rotate the tower to the dock. The key ladder gives three dates.</p>
+      <ol class="steps solution">
+        <li>In the planetarium, lights off, sit and enter each date: <strong>Oct 11, 1984 · 10:04 AM</strong> — <strong>Jan 17, 1207 · 5:46 AM</strong> — <strong>Nov 23, 9791 · 6:57 PM</strong>.</li>
+        <li>Match each constellation to the Stoneship journal in the library.</li>
+        <li>At the pillars by the pool, press only <strong>Leaf, Snake and Beetle</strong>.</li>
+        <li>The sunken ship rises at the dock. Board it and touch the book.</li>
+      </ol>
+    </article>
+    <article class="card" data-search="channelwood unlock cabin safe 724 match boiler tree elevator">
+      <span class="tag">To Channelwood</span><h3>The cabin &amp; the tree</h3>
+      <p>Rotate the tower to the great tree. The key ladder gives a safe combination.</p>
+      <ol class="steps solution">
+        <li>Open the cabin safe with <strong>7 · 2 · 4</strong> and take a match.</li>
+        <li>Light the boiler pilot, then turn the gas wheel fully up. When the thumping stops, turn it back down.</li>
+        <li>Hurry outside and step into the hollow tree as it sinks; ride it down to the Channelwood book. Missed it? Repeat the boiler.</li>
+      </ol>
+    </article>
+    <article class="card" data-search="selenitic unlock spaceship generator 59 volts organ piano notes sliders">
+      <span class="tag">To Selenitic</span><h3>The spaceship</h3>
+      <p>Rotate the tower to the spaceship. The key ladder gives a voltage; the Selenitic journal gives five organ notes.</p>
+      <ol class="steps solution">
+        <li>In the brick generator building, send exactly <strong>59 volts</strong> — one working set is buttons <strong>19 + 16 + 22 + 2</strong>. Overshoot and you must reset the breakers outside.</li>
+        <li>Play the journal's five notes on the library organ, then match them on the ship's sliders. Counting from the bottom (bottom = 1): <strong>8 · 20 · 23 · 13 · 6</strong>.</li>
+        <li>Press the button — the Selenitic book appears.</li>
+      </ol>
+    </article>
+  </div>
+</section>
+
+<section id="mechanical" data-search="mechanical age fortress rotation elevator symbols throne sirrus achenar">
+  <div class="sec-head"><div><span class="tag">Age I</span><h2>Mechanical Age</h2></div>
+  <p>A fortress on a rotating island. The brothers' rooms hide the pages; the rotation itself hides the way home.</p></div>
+  <div class="grid grid2">
+    <article class="card">
+      <h3>Walkthrough</h3>
+      <ol class="steps">
+        <li><strong>Blue page:</strong> right-hand path into the fortress, face the throne, open the recessed panel on the left.</li>
+        <li><strong>Red page:</strong> left-hand path, face the throne, panel on the right. Explore both rooms — Sirrus's is opulent, Achenar's is not. That contrast is the story.</li>
+        <li>At the back of the fortress, press the button, descend, and pull the lever so the openings in the circles face you. Go back up and close the stairs.</li>
+        <li>Ride the elevator up, press the middle button, and step out quickly. The elevator drops, revealing the rotation controls on its roof.</li>
+        <li>Rotate the fortress to each of its four stops. At each stop, walk the entrance path and note the symbol shown there. The control-room sounds tell you where you've stopped.</li>
+        <li>Return to the starting island and enter the four symbols in the pillar to reveal the Myst book. Carry one page home, come back for the other.</li>
+      </ol>
+    </article>
+    <article class="card">
+      <h3>Rotation symbols</h3>
+      <p>In pillar order, top to bottom:</p>
+      <ol class="steps solution hard-solution">
+        <li>Circle with a hole at the bottom</li>
+        <li>Two triangles with a rectangle between them</li>
+        <li>Three triangles with a circle above</li>
+        <li>A half-circle</li>
+      </ol>
+      <div class="notice"><strong>Stuck rotating?</strong> Left lever up to engage, nudge the right lever to turn, left lever down to stop. Overshooting a stop is normal — keep going around.</div>
+    </article>
+  </div>
+</section>
+
+<section id="stoneship" data-search="stoneship age lighthouse umbrella pump compass 135 telescope chest key generator">
+  <div class="sec-head"><div><span class="tag">Age II</span><h2>Stoneship Age</h2></div>
+  <p>Water is the lock and the key. One umbrella-shaped pump drains three places, one at a time — and the battery never lasts as long as you want.</p></div>
+  <div class="grid grid2">
+    <article class="card">
+      <h3>Walkthrough</h3>
+      <ol class="steps">
+        <li>At the umbrella pump, set the lever right and press the button to drain the lighthouse.</li>
+        <li>At the lighthouse bottom, open and close the valve on the chest's float to drain the chest itself.</li>
+        <li>Pump the middle setting to drain the rock passage, return, unlock the chest with its key, take the key inside, and open the trapdoor above.</li>
+        <li>Crank the generator until fully charged. Lights below deck now work — until the charge runs out.</li>
+        <li>Climb the far half of the ship and look through the telescope: the lighthouse bearing is <span class="solution"><strong>135°</strong></span>.</li>
+        <li><strong>Blue page</strong> is on Achenar's bed; copy the torn note in his dresser drawer exactly — half of the game's most important clue.</li>
+        <li><strong>Red page</strong> is in Sirrus's dresser. From his corridor, go up one level and find the secret door to the compass room.</li>
+        <li>Press the compass button at the lighthouse bearing — the <span class="solution"><strong>bottom-right orange arrow (135°)</strong></span> — to light the underwater passage.</li>
+        <li>Pump left to drain the ship's passage, take a page down to the table with the Myst book, deliver it, then return, recharge, and fetch the second page.</li>
+      </ol>
+    </article>
+    <article class="card">
+      <h3>Don't miss</h3>
+      <ul class="tight">
+        <li><strong>Half a note</strong> in Achenar's dresser. Its other half is in Channelwood. Together they describe the white page.</li>
+        <li>The brothers' rooms again: Sirrus keeps treasure; Achenar keeps… other things. Read the room, literally.</li>
+      </ul>
+      <div class="notice"><strong>Lights died?</strong> The generator charge is a timer, not a failure state. Return to the lighthouse top and crank it again.</div>
+    </article>
+  </div>
+</section>
+
+<section id="channelwood" data-search="channelwood age windmill water pipes valves elevator huts boardwalk">
+  <div class="sec-head"><div><span class="tag">Age III</span><h2>Channelwood Age</h2></div>
+  <p>No codes here — just plumbing. Water pressure powers the elevators, and every junction valve sends it down exactly one branch.</p></div>
+  <div class="grid grid2">
+    <article class="card">
+      <h3>Walkthrough</h3>
+      <ol class="steps">
+        <li>Start the windmill: turn the handle at its base until you hear water moving.</li>
+        <li>Follow the boardwalk junctions, setting each pipe valve so water flows toward the first elevator. If a pipe is silent and dry, backtrack one junction — you sent the water elsewhere.</li>
+        <li>Extend the broken pipe section when you reach it, then re-route the water to the elevator and ride up to the huts.</li>
+        <li>Explore the upper village. A lever in one hut opens a door that reveals the stairway down — that's your shortcut back.</li>
+        <li>Re-route water to the second elevator (the one by the stairs) and ride to the top hut.</li>
+        <li>Take a page, ride back down, re-route water to the ground elevator, and leave. Then do it again for the second page.</li>
+      </ol>
+    </article>
+    <article class="card">
+      <h3>Pages &amp; the other half</h3>
+      <ul class="tight">
+        <li><strong>Blue page:</strong> the top-level hut reached by the second elevator.</li>
+        <li><strong>Red page:</strong> in a drawer by the window in the room beside the upper elevator.</li>
+        <li><strong>Half a note:</strong> in the bedside drawer of that same room — the match for the Stoneship half.</li>
+      </ul>
+      <div class="notice"><strong>Golden rule of Channelwood:</strong> always know which elevator the water currently feeds before you ride it. Stranding yourself is recoverable, but tedious.</div>
+    </article>
+  </div>
+</section>
+
+<section id="selenitic" data-search="selenitic age sounds water fire clock crystal wind door sliders mazerunner maze directions">
+  <div class="sec-head"><div><span class="tag">Age IV</span><h2>Selenitic Age</h2></div>
+  <p>The age of sound. Five landmarks each sing one note; find them all, tune them in, and the door — then the maze — will listen.</p></div>
+  <div class="grid grid2">
+    <article class="card">
+      <h3>Walkthrough</h3>
+      <ol class="steps">
+        <li>Visit all five sound sources and press each red button: <strong>dripping water, burning fire, ticking clock, crystal forest (music), fierce wind</strong> at the well.</li>
+        <li><strong>Blue page</strong> waits by the water; <strong>red page</strong> is above the crystal forest path. Grab one now, one later.</li>
+        <li>Through the tunnel past the well, open the listening panel. Tune each receiver until its sound is clear and no arrows blink.</li>
+        <li>Press the big button: it plays the five sounds in the order the door wants them.</li>
+        <li>Back at the locked door near the start, set its sliders to that order and press the button.</li>
+        <li>Ride the Mazerunner. At each junction it plays a sound: <span class="solution"><strong>North = ping · East = spring · South = dong · West = chirp</strong></span>. Two sounds means a diagonal.</li>
+      </ol>
+      <h3 style="margin-top:18px">Exact tuning</h3>
+      <div class="rows solution hard-solution" style="margin-top:10px">
+        <div class="row"><b>Water</b><span class="code">153.4°</span></div>
+        <div class="row"><b>Fire</b><span class="code">130.3°</span></div>
+        <div class="row"><b>Clock</b><span class="code">55.6°</span></div>
+        <div class="row"><b>Crystal / music</b><span class="code">15.0°</span></div>
+        <div class="row"><b>Wind</b><span class="code">212.2°</span></div>
+        <div class="row"><b>Door order</b><span class="code">Crystal → Water → Wind → Fire → Clock</span></div>
+      </div>
+    </article>
+    <article class="card" data-search="mazerunner directions stepper north west east south">
+      <h3>Mazerunner co-pilot</h3>
+      <p>Fourteen junctions. Tap “Next turn” as you ride and follow the dial.</p>
+      <div class="compass" style="margin:16px 0">
+        <div class="dial"><span class="n">N</span><span class="s">S</span><span class="e">E</span><span class="w">W</span><b id="maze-dir">—</b></div>
+        <div>
+          <p style="margin:0"><strong id="maze-step">Ready at the entrance.</strong></p>
+          <p class="muted" id="maze-sound" style="margin:4px 0 12px">Press forward in the Mazerunner, then tap Next.</p>
+          <div class="seg" style="margin:0">
+            <button type="button" id="maze-next" class="solution">Next turn</button>
+            <button type="button" id="maze-reset">Reset</button>
+          </div>
+        </div>
+      </div>
+      <p class="bigseq solution hard-solution">N · W · N · E · E · S · S · W · SW · W · NW · NE · N · SE</p>
+      <p class="muted">Exit at the end, touch the Myst book, deliver your page — then ride it all again for the second page.</p>
+    </article>
+  </div>
+</section>
+
+<section id="endings" data-search="ending fireplace pattern 158 green book atrus white page marker switches dock sirrus achenar rime">
+  <div class="sec-head"><div><span class="tag">The last page</span><h2>Endings</h2></div>
+  <p>With all eight pages delivered, both brothers will tell you about a final page hidden behind the library fireplace. They are, for once, telling the truth — just not the whole of it.</p></div>
+  <div class="grid grid2">
+    <article class="card">
+      <h3>The fireplace</h3>
+      <ol class="steps">
+        <li>Read the patterned book on the middle shelf and turn to page <span class="solution"><strong>158</strong></span>.</li>
+        <li>Step into the fireplace, press the red button, and reproduce the pattern on the grid. Practice below, then press the button again.</li>
+        <li>Open the green book and listen to Atrus. He needs one last page — and warns you not to come without it.</li>
+        <li>Join the two torn note halves: <span class="solution">every marker switch <strong>up</strong>, except the one at the <strong>dock, down</strong></span>. The white page appears in the dock fore-chamber.</li>
+        <li>Take the white page, return to the fireplace, enter the green book, and give Atrus the page.</li>
+      </ol>
+      <h3 style="margin-top:20px">Practice grid</h3>
+      <p>Tap squares to match page 158, then check yourself.</p>
+      <div class="firegrid solution" id="firegrid" role="group" aria-label="Fireplace pattern practice grid"></div>
+      <div class="seg" style="margin:0">
+        <button type="button" id="fire-check">Check pattern</button>
+        <button type="button" id="fire-clear">Clear</button>
+        <button type="button" id="fire-reveal">Reveal answer</button>
+      </div>
+      <p id="fire-note" class="muted" aria-live="polite"></p>
+    </article>
+    <div class="grid" style="align-content:start">
+      <article class="card"><span class="tag">Good ending</span><h3>Free Atrus</h3><p>Bring the white page through the green book. Atrus returns to Myst, deals with his sons' books, and leaves you the island to explore.</p></article>
+      <article class="card"><span class="tag">Bad endings</span><h3>Trust a brother</h3><p>Give the final page to the red book or the blue book instead, and take that brother's place in his prison. Save first if you want to see these.</p></article>
+      <article class="card"><span class="tag">Bad ending</span><h3>Go empty-handed</h3><p>Enter the green book without the white page and you're trapped in D'ni with Atrus — forever.</p></article>
+      <article class="card"><span class="tag">realMyst bonus</span><h3>Rime</h3><p class="solution">After the good ending, read Atrus's book on the library floor. In the dock imager room enter <strong>40</strong>, turn the hidden picture's notch to the south-east, find the new passage by the rocket dock, and enter <strong>2735</strong> for the Rime book — a quiet, snowy epilogue.</p></article>
+    </div>
+  </div>
+</section>
+
+<section id="vault" data-search="code vault all codes combinations answers">
+  <div class="sec-head"><div><span class="tag">Spoilers, concentrated</span><h2>Code vault</h2></div>
+  <p>Every number in the game on one card. Blurred unless your spoiler dial allows it.</p></div>
+  <div class="rows solution hard-solution">
+    <div class="row"><b>Dock imager</b><span class="code">08 marker switches</span></div>
+    <div class="row"><b>Clock tower</b><span class="code">2:40, then gears 2 · 2 · 1</span></div>
+    <div class="row"><b>Planetarium dates</b><span class="code">Oct 11 1984 10:04 AM · Jan 17 1207 5:46 AM · Nov 23 9791 6:57 PM → Leaf, Snake, Beetle</span></div>
+    <div class="row"><b>Cabin safe</b><span class="code">7 · 2 · 4</span></div>
+    <div class="row"><b>Generator</b><span class="code">59 volts (19 + 16 + 22 + 2)</span></div>
+    <div class="row"><b>Spaceship organ sliders</b><span class="code">8 · 20 · 23 · 13 · 6 from the bottom</span></div>
+    <div class="row"><b>Stoneship compass</b><span class="code">135° — bottom-right orange button</span></div>
+    <div class="row"><b>Selenitic door</b><span class="code">Crystal → Water → Wind → Fire → Clock</span></div>
+    <div class="row"><b>Mazerunner</b><span class="code">N W N E E S S W SW W NW NE N SE</span></div>
+    <div class="row"><b>Fireplace</b><span class="code">Pattern on page 158 of the patterned book</span></div>
+    <div class="row"><b>White page</b><span class="code">All marker switches up, dock switch down</span></div>
+    <div class="row"><b>Rime (realMyst)</b><span class="code">Imager 40 · notch south-east · panel 2735</span></div>
+  </div>
+</section>
+
+<footer>
+  <p>An unofficial fan guide to <em>Myst</em> (Cyan, 1993). Solutions cross-checked against
+  <a href="https://strategywiki.org/w/index.php?title=Myst/Walkthrough&" target="_blank" rel="noopener">StrategyWiki's Myst walkthrough</a> and
+  <a href="https://www.computerhope.com/mhelps.htm" target="_blank" rel="noopener">Computer Hope's Myst walkthrough</a>.
+  Island artwork is an original illustration in the spirit of the game.</p>
+</footer>
+</main>
+
+<script>
+// Spoiler dial
+var desc={hints:"Gentle hints: exact codes and step-by-step answers are blurred. Explore first.",
+walk:"Walkthrough: steps are visible, the hardest exact codes stay blurred.",
+full:"Full solutions: everything is on the table. No judgement."};
+document.querySelectorAll("[data-level]").forEach(function(b){
+  b.addEventListener("click",function(){
+    document.body.dataset.spoiler=b.dataset.level;
+    document.querySelectorAll("[data-level]").forEach(function(x){x.setAttribute("aria-pressed",x===b?"true":"false")});
+    document.getElementById("spoiler-desc").textContent=desc[b.dataset.level];
+  });
+});
+// Search: hide non-matching searchable blocks
+var search=document.getElementById("search"),note=document.getElementById("search-note");
+search.addEventListener("input",function(){
+  var q=search.value.trim().toLowerCase(),blocks=document.querySelectorAll("[data-search]"),shown=0;
+  blocks.forEach(function(el){
+    var hit=!q||(el.dataset.search+" "+el.textContent).toLowerCase().indexOf(q)>-1;
+    el.classList.toggle("hidden",!hit); if(hit)shown++;
+  });
+  note.textContent=q?shown+" matching section"+(shown===1?"":"s")+" — clear the search to see everything.":"";
+});
+// Page tracker (in-memory only)
+var ages=["Mechanical","Stoneship","Channelwood","Selenitic"],tracker=document.getElementById("tracker"),done=0;
+ages.forEach(function(age){
+  ["Red","Blue"].forEach(function(color){
+    var b=document.createElement("button");b.type="button";b.className="page-btn";b.setAttribute("aria-pressed","false");
+    b.innerHTML=color+" page<small>"+age+" Age</small>";
+    b.addEventListener("click",function(){
+      var on=b.getAttribute("aria-pressed")==="true";b.setAttribute("aria-pressed",on?"false":"true");
+      done+=on?-1:1;
+      document.getElementById("page-count").textContent=done+" of 8 delivered."+(done===8?" Both brothers are ready to talk about the fireplace.":"");
+      document.getElementById("progress-bar").style.width=(done/8*100)+"%";
+    });
+    tracker.appendChild(b);
+  });
+});
+// Mazerunner co-pilot
+var route=["N","W","N","E","E","S","S","W","SW","W","NW","NE","N","SE"];
+var sounds={N:"Ping",E:"Spring",S:"Dong",W:"Chirp",SW:"Dong + chirp",NW:"Ping + chirp",NE:"Ping + spring",SE:"Dong + spring"};
+var mi=-1;
+function mazeShow(){
+  document.getElementById("maze-dir").textContent=mi<0?"—":route[mi];
+  document.getElementById("maze-step").textContent=mi<0?"Ready at the entrance.":
+    mi>=route.length-1?"Turn "+(mi+1)+" of 14 — exit ahead.":"Turn "+(mi+1)+" of 14";
+  document.getElementById("maze-sound").textContent=mi<0?"Press forward in the Mazerunner, then tap Next.":
+    "You should hear: "+sounds[route[mi]]+". Head "+route[mi]+".";
+}
+document.getElementById("maze-next").addEventListener("click",function(){if(mi<route.length-1)mi++;mazeShow();});
+document.getElementById("maze-reset").addEventListener("click",function(){mi=-1;mazeShow();});
+// Fireplace practice grid (page 158)
+var answer=["XX    XX"," XX X XX","X X   XX","X  X  XX","XX  XX  ","XXXXX X "];
+var grid=document.getElementById("firegrid"),cells=[];
+for(var i=0;i<48;i++){
+  (function(idx){
+    var c=document.createElement("button");c.type="button";c.setAttribute("aria-pressed","false");
+    c.setAttribute("aria-label","Grid square "+(idx+1));
+    c.addEventListener("click",function(){
+      c.classList.toggle("on");c.setAttribute("aria-pressed",c.classList.contains("on")?"true":"false");
+      document.getElementById("fire-note").textContent="";
+    });
+    grid.appendChild(c);cells.push(c);
+  })(i);
+}
+function fireSet(pattern){
+  cells.forEach(function(c,i){
+    var on=pattern&&answer[Math.floor(i/8)][i%8]==="X";
+    c.classList.toggle("on",!!on);c.setAttribute("aria-pressed",on?"true":"false");
+  });
+}
+document.getElementById("fire-clear").addEventListener("click",function(){fireSet(false);document.getElementById("fire-note").textContent="";});
+document.getElementById("fire-reveal").addEventListener("click",function(){fireSet(true);document.getElementById("fire-note").textContent="That's page 158. Now reproduce it in the fireplace.";});
+document.getElementById("fire-check").addEventListener("click",function(){
+  var wrong=0;cells.forEach(function(c,i){if(c.classList.contains("on")!==(answer[Math.floor(i/8)][i%8]==="X"))wrong++;});
+  document.getElementById("fire-note").textContent=wrong===0?"Exact match — press the red button.":wrong+" square"+(wrong===1?"":"s")+" differ from page 158. Keep going.";
+});
+</script>
+</body>
+</html>

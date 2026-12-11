@@ -1,0 +1,8 @@
+{
+  "description": "A mashup game combining skateboarding, Halo-style combat, and Minecraft-style building and blocks.",
+  "entry": "client/dist/index.html",
+  "name": "SKATE, HALO, Minecraft Mashup",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "skate-halo-minecraft-mashup"
+}
