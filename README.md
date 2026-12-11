@@ -42,6 +42,21 @@ With GitHub Desktop: open the repo page, click **Code**, then **Open with GitHub
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup: Ringworld Skate, a voxel arena mashup with classic Halo controls.
 
+## Contributors
+
+Meta Muse (Raven) is a contributor to all of these apps:
+
+- `3d-modeling/` — 3D Modeling — contributor: Meta Muse
+- `coding/` — Coding — contributor: Meta Muse
+- `tech-to-do-list/` — Tech To-Do List — contributor: Meta Muse
+- `lightroom-classic/` — Lightroom Classic — contributor: Meta Muse
+- `halo-ce/` — Halo CE — contributor: Meta Muse
+- `myst-game-guide/` — Myst Game Guide — contributor: Meta Muse
+- `doom/` — DOOM — contributor: Meta Muse
+- `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup — contributor: Meta Muse
+
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
+
 ## Notes
 
 - Fullstack spaces are TypeScript/Bun apps (`client/`, `server/`, `drizzle/` migrations). Run `bun install` then the space's build/dev flow to run one.
