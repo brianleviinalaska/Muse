@@ -10,7 +10,6 @@ databases, or user data).
 - `coding/` — Coding: live HTML/CSS/JS playground with file tabs, preview, and console.
 - `tech-to-do-list/` — Tech To-Do List: terminal-style task queue with categories, weekly check resets.
 - `lightroom-classic/` — Lightroom Classic: faithful replica with Library, Develop, Map, Book, Slideshow, Print, and Web modules.
-- `avatar-customization/` — Avatar Customization: full 3D avatar editor (phoenix, owl, fox, cat, robot, bear) with a "Use this avatar for Muse" button.
 - `halo-ce/` — Halo CE: playable Halo: Combat Evolved-style first-person shooter.
 - `myst-game-guide/` — Myst Game Guide: walkthroughs for Myst Island and all four Ages.
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
