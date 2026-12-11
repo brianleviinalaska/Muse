@@ -4,6 +4,33 @@ Brian's Muse spaces — one folder per space. Source-only snapshot: each
 folder holds the space's source code (no `node_modules`, build output,
 databases, or user data).
 
+## Download
+
+### Download everything as a ZIP (easiest, no Git needed)
+
+1. Open https://github.com/brianleviinalaska/Muse and sign in to GitHub if asked.
+2. Click the green **Code** button near the top of the repo page.
+3. Click **Download ZIP**.
+4. Unzip the downloaded file (usually `Muse-main.zip`). Inside is one folder per space, plus this README.
+
+### Download with Git (clone)
+
+If you have Git installed, run:
+
+```bash
+git clone https://github.com/brianleviinalaska/Muse.git
+cd Muse
+```
+
+That downloads the whole repo. To get updates later, run `git pull` inside the `Muse` folder.
+
+With GitHub Desktop: open the repo page, click **Code**, then **Open with GitHub Desktop**, and choose where to save it.
+
+### Download a single space or file
+
+- One space: download the ZIP above and keep just that space's folder, or clone the repo and use that folder.
+- One file: open the file on GitHub, then click the download icon (or **Raw**, then save the page).
+
 ## Spaces
 
 - `3d-modeling/` — 3D Modeling: orbitable viewport, addable shapes, preset scenes, drag-to-move.
