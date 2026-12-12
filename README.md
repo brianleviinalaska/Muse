@@ -31,6 +31,41 @@ With GitHub Desktop: open the repo page, click **Code**, then **Open with GitHub
 - One space: download the ZIP above and keep just that space's folder, or clone the repo and use that folder.
 - One file: open the file on GitHub, then click the download icon (or **Raw**, then save the page).
 
+## Run Ringworld Skate on your own Mac
+
+The `skate-halo-minecraft-mashup/` folder is now a **standalone version** that
+runs outside Muse — no Muse account or server needed, and your best score is
+saved in your browser on your computer.
+
+Easiest way:
+
+1. Download and unzip this repo (see Download above), or clone it.
+2. Open the `skate-halo-minecraft-mashup` folder.
+3. Double-click **`PLAY.command`**. If macOS says it can't verify the file,
+   right-click it, choose **Open**, then **Open** again. If double-clicking
+   just opens it as text, run `chmod +x PLAY.command` in Terminal in that
+   folder, then double-click again.
+4. A Terminal window installs what the game needs the first time and starts
+   it; your browser opens to http://127.0.0.1:5173/ .
+5. Press **Control + C** in Terminal to stop.
+
+From Terminal instead: install Bun once with
+`curl -fsSL https://bun.sh/install | bash`, open a new Terminal window, then:
+
+```bash
+cd skate-halo-minecraft-mashup
+bun install
+bun run start
+```
+
+Then open http://127.0.0.1:5173/ . With Node instead of Bun:
+`npm install`, then `npm start`. See
+[`skate-halo-minecraft-mashup/README.md`](skate-halo-minecraft-mashup/README.md)
+for full steps and controls.
+
+The other folders are source-code snapshots of Muse spaces and need Muse's
+runtime to run as spaces; they are not double-click apps.
+
 ## Spaces
 
 - `3d-modeling/` — 3D Modeling: orbitable viewport, addable shapes, preset scenes, drag-to-move.
@@ -59,6 +94,6 @@ See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
 
 ## Notes
 
-- Fullstack spaces are TypeScript/Bun apps (`client/`, `server/`, `drizzle/` migrations). Run `bun install` then the space's build/dev flow to run one.
+- `skate-halo-minecraft-mashup/` is standalone and runs on your own computer (see above). The other fullstack spaces are TypeScript/Bun Muse apps (`client/`, `server/`, `drizzle/` migrations) and need Muse's runtime.
 - Static spaces (`3d-modeling`, `coding`, `myst-game-guide`) are single `index.html` apps.
 - Binary assets (icons, hero images), build output, `node_modules`, databases (`app.db`), and user data are intentionally not included.

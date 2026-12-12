@@ -1,20 +1,40 @@
-// Typed RPC client. Types come straight from `server/src/actions.ts` — no
-// codegen. `createActionClient` returns a proxy that POSTs `{action, args}`
-// to `./actions` and returns the typed response.
-//
-// `import type { Actions }` is type-only by design: the client bundle never
-// pulls in any server runtime (bun:sqlite, file APIs, etc.). With
-// `verbatimModuleSyntax: true`, dropping `type` is a compile error.
+// Standalone score storage — no server, no Muse runtime.
+// Best run is kept in this browser's localStorage on your own computer.
 
-import type { Actions } from "../../server/src/actions";
-import { createActionClient } from "@hatch/space-sdk/client";
+export type BestScore = {
+  score: number;
+  wave: number;
+  kills: number;
+  tricks: number;
+};
 
-export const api = createActionClient<typeof Actions>();
+const KEY = "ringworld-skate-best";
 
-// Re-exported for convenience so client code can do
-//
-//     import { api, type ApiResponse } from "./api";
-//     type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
-//
-// They are also available directly from "@hatch/space-sdk/client".
-export type { ApiRequest, ApiResponse } from "@hatch/space-sdk/client";
+function readBest(): BestScore | null {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BestScore;
+    if (typeof parsed?.score !== "number") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export const api = {
+  async getBest(_args: Record<string, never>): Promise<{ best: BestScore | null }> {
+    return { best: readBest() };
+  },
+  async saveScore(args: BestScore): Promise<{ best: BestScore; isNewBest: boolean }> {
+    const prev = readBest();
+    const isNewBest = !prev || args.score > prev.score;
+    const best = isNewBest ? args : prev;
+    try {
+      localStorage.setItem(KEY, JSON.stringify(best));
+    } catch {
+      // Private browsing etc. — game still plays, score just won't persist.
+    }
+    return { best, isNewBest };
+  },
+};
