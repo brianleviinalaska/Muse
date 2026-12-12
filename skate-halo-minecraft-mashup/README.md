@@ -1,5 +1,12 @@
 # Ringworld Skate — SKATE x HALO x Minecraft Mashup
 
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+
+> Downloadable ZIP with a double-click launcher — not a signed/notarized App Store app. See the Mac steps below.
+
+
 A playable mashup game: ollie, trick, and grind like SKATE; fight waves with a
 recharging shield, plasma rifle, and grenades like HALO; mine and place blocks
 from a hotbar like Minecraft — all in a voxel arena under a giant ring.

@@ -1,0 +1,1 @@
+{"description":"3D Modeling — create and edit 3D models in the browser. Standalone version that runs on your own computer.","name":"3d-modeling","private":true,"scripts":{"start":"command -v bun >/dev/null 2>&1 && bun server.mjs || node server.mjs"},"type":"module","version":"1.0.0"}

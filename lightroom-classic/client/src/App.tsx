@@ -8,10 +8,7 @@ type FocusEvent,
 type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { fileToBase64 } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
-import { api, type ApiResponse } from "./api";
+import { api, fileToBase64, type Catalog } from "./api";
 import {
 DEFAULT_EDITS,
 HSL_COLORS,
@@ -25,9 +22,6 @@ type Edits,
 type HslColor,
 } from "./edits";
 
-const FIELDS = actionFields<typeof Actions>();
-
-type Catalog = ApiResponse<typeof api, "listCatalog">;
 type Photo = Catalog["photos"][number];
 type Collection = Catalog["collections"][number];
 type ModuleName = "library" | "develop" | "map" | "book" | "slideshow" | "print" | "web";
@@ -871,7 +865,7 @@ export function App() {
           }}
         >
           <input
-            {...FIELDS.createCollection.name}
+            name="name" maxLength={80}
             aria-label="New collection name"
             placeholder="New collection"
             value={newCollection}
@@ -953,9 +947,9 @@ export function App() {
       <label className="mb-2 block">
         <span className="mb-[2px] block text-[11px] text-[#8a8a8a]">{label}</span>
         {multiline ? (
-          <textarea {...FIELDS.updatePhoto[field]} {...common} rows={2} />
+          <textarea name={field} maxLength={2000} {...common} rows={2} />
         ) : (
-          <input {...FIELDS.updatePhoto[field]} {...common} />
+          <input name={field} maxLength={200} {...common} />
         )}
       </label>
     );
@@ -1029,7 +1023,7 @@ export function App() {
           <label className="block">
             <span className="mb-[2px] block text-[11px] text-[#8a8a8a]">Keywords (comma separated)</span>
             <input
-              {...FIELDS.updatePhoto.keywords}
+              name="keywords" maxLength={1000}
               aria-label="Keywords"
               key={`${selected.id}-keywords`}
               defaultValue={selected.keywords}

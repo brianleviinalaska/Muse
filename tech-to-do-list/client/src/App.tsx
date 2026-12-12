@@ -8,12 +8,13 @@ import {
   type PointerEvent,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 
-const FIELDS = actionFields<typeof Actions>();
+// Standalone build: identical UI to the Muse space. The only changes are
+// that `api` (./api.ts) stores everything in this browser's localStorage
+// instead of calling Muse server actions, the Muse safe-area scrim is a
+// plain safe-area spacer, and the server-driven input limits are written
+// out as maxLength props below.
 
 type Task = ApiResponse<typeof api, "listTasks">["tasks"][number];
 type LogReset = ApiResponse<typeof api, "getCheckLog">["resets"][number];
@@ -775,7 +776,7 @@ function AddCategoryForm({
           &gt;
         </span>
         <input
-          {...FIELDS.addCategory.name}
+          maxLength={40}
           aria-label="New category"
           placeholder="Add a category…"
           value={name}
@@ -1269,7 +1270,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <div aria-hidden="true" style={{ height: "env(safe-area-inset-top)" }} />
       <main className="mx-auto w-full max-w-3xl px-4 pt-5 pb-16">
         {/* Queue readout */}
         <section aria-label="Progress" className="mb-5">
@@ -1467,7 +1468,7 @@ export function App() {
               &gt;
             </span>
             <input
-              {...FIELDS.addTask.title}
+              maxLength={200}
               aria-label="New task"
               placeholder="Add a tech task…"
               value={title}
@@ -1617,7 +1618,7 @@ export function App() {
                   Notes
                 </label>
                 <textarea
-                  {...FIELDS.addTask.notes}
+                  maxLength={2000}
                   id="add-notes"
                   aria-label="Notes"
                   rows={2}
@@ -2479,7 +2480,7 @@ function TaskDetail({
       )}
       <form onSubmit={submitStep} className="flex items-center gap-2">
         <input
-          {...FIELDS.addSubtask.title}
+          maxLength={200}
           aria-label={`Add a checklist step to “${task.title}”`}
           placeholder="Add a checklist step…"
           value={step}
@@ -2511,7 +2512,7 @@ function TaskDetail({
               Title
             </label>
             <input
-              {...FIELDS.updateTask.title}
+              maxLength={200}
               id={`edit-title-${task.id}`}
               aria-label={`Title for “${task.title}”`}
               value={editTitle}
@@ -2621,7 +2622,7 @@ function TaskDetail({
               Notes
             </label>
             <textarea
-              {...FIELDS.updateTask.notes}
+              maxLength={2000}
               id={`edit-notes-${task.id}`}
               aria-label={`Notes for “${task.title}”`}
               rows={3}
@@ -2959,7 +2960,7 @@ function CategoryRow({
     <li>
       <div className="flex items-center gap-2">
         <input
-          {...FIELDS.updateCategory.name}
+          maxLength={40}
           aria-label={`Rename category “${category.name}”`}
           value={name}
           onChange={(e) => setName(e.target.value)}

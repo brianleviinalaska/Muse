@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { OneScreen } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 
-const FIELDS = actionFields<typeof Actions>();
 
 /* ---------------- types ---------------- */
 
@@ -2686,7 +2682,7 @@ export function App() {
             <div className="mt-1 flex gap-2">
               <input
                 id="doom-name"
-                {...FIELDS.submitScore.name}
+                name="name" maxLength={16} autoComplete="off"
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value.toUpperCase())}
                 className="min-w-0 flex-1 border border-[#4a3826] bg-black/60 px-3 py-2 font-hud font-bold tracking-widest text-[#e8dcc0] outline-none focus:border-[#c22a1a]"
@@ -2722,8 +2718,7 @@ export function App() {
   );
 
   return (
-    <OneScreen maxWidth="100%" className="bg-[#14100d] text-[#e8dcc0]">
-      <OneScreen.Fill>
+    <div className="h-dvh w-full bg-[#14100d] text-[#e8dcc0]">
         <div ref={wrapRef} className="relative h-full w-full overflow-hidden bg-black select-none">
           <canvas
             ref={canvasRef}
@@ -3053,8 +3048,7 @@ export function App() {
           {screen === "dead" && finalPanel(false)}
           {screen === "victory" && finalPanel(true)}
         </div>
-      </OneScreen.Fill>
-    </OneScreen>
+    </div>
   );
 }
 

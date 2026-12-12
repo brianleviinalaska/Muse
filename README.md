@@ -1,70 +1,129 @@
 # Muse
 
-Brian's Muse spaces — one folder per space. Source-only snapshot: each
-folder holds the space's source code (no `node_modules`, build output,
-databases, or user data).
+Brian's Muse apps — one folder per app, now **downloadable for macOS**.
+Each app runs on your own Mac outside Muse, with no Muse account or server
+needed. Data/scores/catalogs are saved in your browser on your computer
+(localStorage/IndexedDB), so they start fresh and don't sync with Muse.
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+
+> These are downloadable ZIPs with a double-click launcher — **not**
+> signed/notarized App Store apps. macOS may ask you to right-click the
+> launcher and choose **Open** the first time.
+
+## Download app for macOS
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+
+Click a badge above or below to download this repo as a ZIP
+(`Muse-main.zip`), unzip it, open the app folder you want, and double-click
+**`START.command`**. If macOS says it can't verify the file, right-click it,
+choose **Open**, then **Open** again. If double-clicking just opens it as
+text, run `chmod +x START.command` in Terminal in that folder, then
+double-click again. The first run installs what the app needs (Bun if
+present, else npm; if neither is installed the launcher prints the Bun
+install steps from bun.sh), starts it, and opens your browser. Press
+**Control + C** in Terminal to stop.
+
+### 3D Modeling
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`3d-modeling/`](3d-modeling/) · Runs at http://127.0.0.1:5174/ · Launcher: `3d-modeling/START.command`
+
+### Coding
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`coding/`](coding/) · Runs at http://127.0.0.1:5175/ · Launcher: `coding/START.command`
+
+### Myst Game Guide
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`myst-game-guide/`](myst-game-guide/) · Runs at http://127.0.0.1:5176/ · Launcher: `myst-game-guide/START.command`
+
+### Tech To-Do List
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`tech-to-do-list/`](tech-to-do-list/) · Runs at http://127.0.0.1:5177/ · Launcher: `tech-to-do-list/START.command`
+
+### Lightroom Classic
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`lightroom-classic/`](lightroom-classic/) · Runs at http://127.0.0.1:5178/ · Launcher: `lightroom-classic/START.command`
+
+### Halo CE
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`halo-ce/`](halo-ce/) · Runs at http://127.0.0.1:5179/ · Launcher: `halo-ce/START.command`
+
+### DOOM
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`doom/`](doom/) · Runs at http://127.0.0.1:5180/ · Launcher: `doom/START.command`
+
+### Ringworld Skate (SKATE, HALO, Minecraft Mashup)
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+Folder: [`skate-halo-minecraft-mashup/`](skate-halo-minecraft-mashup/) · Runs at http://127.0.0.1:5173/ · Launcher: `skate-halo-minecraft-mashup/START.command` (also `PLAY.command`)
+
 
 ## Download
 
 ### Download everything as a ZIP (easiest, no Git needed)
 
 1. Open https://github.com/brianleviinalaska/Muse and sign in to GitHub if asked.
-2. Click the green **Code** button near the top of the repo page.
-3. Click **Download ZIP**.
-4. Unzip the downloaded file (usually `Muse-main.zip`). Inside is one folder per space, plus this README.
+2. Click the green **Code** button near the top of the repo page, or a
+   **Download app for macOS** badge above.
+3. Click **Download ZIP** if you used the Code button.
+4. Unzip the downloaded file (usually `Muse-main.zip`). Inside is one folder
+   per app, plus this README. Open an app folder and double-click
+   `START.command`.
 
 ### Download with Git (clone)
-
-If you have Git installed, run:
 
 ```bash
 git clone https://github.com/brianleviinalaska/Muse.git
 cd Muse
 ```
 
-That downloads the whole repo. To get updates later, run `git pull` inside the `Muse` folder.
+To get updates later, run `git pull` inside the `Muse` folder.
+With GitHub Desktop: open the repo page, click **Code**, then
+**Open with GitHub Desktop**, and choose where to save it.
 
-With GitHub Desktop: open the repo page, click **Code**, then **Open with GitHub Desktop**, and choose where to save it.
+### Run from Terminal instead
 
-### Download a single space or file
-
-- One space: download the ZIP above and keep just that space's folder, or clone the repo and use that folder.
-- One file: open the file on GitHub, then click the download icon (or **Raw**, then save the page).
-
-## Run Ringworld Skate on your own Mac
-
-The `skate-halo-minecraft-mashup/` folder is now a **standalone version** that
-runs outside Muse — no Muse account or server needed, and your best score is
-saved in your browser on your computer.
-
-Easiest way:
-
-1. Download and unzip this repo (see Download above), or clone it.
-2. Open the `skate-halo-minecraft-mashup` folder.
-3. Double-click **`PLAY.command`**. If macOS says it can't verify the file,
-   right-click it, choose **Open**, then **Open** again. If double-clicking
-   just opens it as text, run `chmod +x PLAY.command` in Terminal in that
-   folder, then double-click again.
-4. A Terminal window installs what the game needs the first time and starts
-   it; your browser opens to http://127.0.0.1:5173/ .
-5. Press **Control + C** in Terminal to stop.
-
-From Terminal instead: install Bun once with
-`curl -fsSL https://bun.sh/install | bash`, open a new Terminal window, then:
+Install Bun once from https://bun.sh (run the one install command shown
+there), open a new Terminal window, then for any app:
 
 ```bash
-cd skate-halo-minecraft-mashup
+cd <app-folder>
 bun install
 bun run start
 ```
 
-Then open http://127.0.0.1:5173/ . With Node instead of Bun:
-`npm install`, then `npm start`. See
-[`skate-halo-minecraft-mashup/README.md`](skate-halo-minecraft-mashup/README.md)
-for full steps and controls.
-
-The other folders are source-code snapshots of Muse spaces and need Muse's
-runtime to run as spaces; they are not double-click apps.
+Then open the app's local address from the list above. With Node instead of
+Bun: `npm install`, then `npm start`. See each app folder's `README.md` for
+its exact steps and controls. (3D Modeling needs no install — it has no
+dependencies.)
 
 ## Spaces
 
@@ -94,6 +153,12 @@ See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
 
 ## Notes
 
-- `skate-halo-minecraft-mashup/` is standalone and runs on your own computer (see above). The other fullstack spaces are TypeScript/Bun Muse apps (`client/`, `server/`, `drizzle/` migrations) and need Muse's runtime.
-- Static spaces (`3d-modeling`, `coding`, `myst-game-guide`) are single `index.html` apps.
-- Binary assets (icons, hero images), build output, `node_modules`, databases (`app.db`), and user data are intentionally not included.
+- All eight apps are standalone macOS downloads now: public npm dependencies
+  only, no Muse runtime, no `node_modules` in the download (the launcher
+  installs on first run).
+- Binary assets (icons, hero images) are in the per-app ZIPs Muse made for
+  Brian; a GitHub ZIP may be missing a few images (for example the Myst hero
+  image and app icons) because this repo snapshot is text-only. The apps
+  still run.
+- These are not signed/notarized App Store apps — see the Gatekeeper note at
+  the top.

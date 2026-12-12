@@ -1,29 +1,29 @@
 {
-  "name": "hatch-ts-space-doom",
+  "name": "doom",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.3.10",
+  "description": "DOOM \u2014 a playable DOOM-style raycast FPS with 3 levels, UniFi key cards, a 4-track synth soundtrack, and a plasma gun. Standalone version that runs on your own computer.",
   "scripts": {
-    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
-    "build": "bun run build:server && bun run build:client",
-    "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
-    "build:client": "bun ./client/build.mjs"
+    "start": "vite --host 127.0.0.1 --port 5180 --strictPort",
+    "dev": "vite --host 127.0.0.1 --port 5180 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5180 --strictPort",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
-    "@tanstack/react-query": "5.100.10",
-    "drizzle-orm": "0.45.2",
-    "react": "19.2.5",
-    "react-dom": "19.2.5",
-    "recharts": "2.15.3",
-    "zod": "4.4.3"
+    "@tanstack/react-query": "^5.90.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
-    "@types/bun": "1.4.2",
-    "@types/react": "19.2.14",
-    "@types/react-dom": "19.2.3",
-    "tailwindcss": "4.1.13",
-    "tailwindcss-safe-area": "1.3.0",
-    "typescript": "5.6.3"
+    "@tailwindcss/vite": "^4.1.13",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.0.0",
+    "tailwindcss": "^4.1.13",
+    "tailwindcss-safe-area": "^1.3.0",
+    "typescript": "^5.6.3",
+    "vite": "^7.0.0"
   }
 }
