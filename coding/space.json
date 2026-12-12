@@ -1,9 +1,0 @@
-{
-  "description": "A coding space for writing and running code in the browser.",
-  "entry": "index.html",
-  "managedCronJobs": [],
-  "name": "Coding",
-  "platformVersion": 15,
-  "runtime": "static",
-  "slug": "coding"
-}
