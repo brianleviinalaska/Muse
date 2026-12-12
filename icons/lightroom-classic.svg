@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#2f3b4c"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#d8d2c4" stroke-width="14"/>
+  <path d="M140 190 L372 190 M140 256 L372 256 M140 322 L372 322" stroke="#8fa0b3" stroke-width="18" stroke-linecap="round"/><circle cx="215" cy="190" r="30" fill="#e8e3d8"/><circle cx="310" cy="256" r="30" fill="#e8e3d8"/><circle cx="190" cy="322" r="30" fill="#e8e3d8"/>
+  <text x="256" y="462" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="4" fill="#e8e3d8">Lr</text>
+</svg>

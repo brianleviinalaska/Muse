@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#2e3a46"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#d8d2c4" stroke-width="14"/>
+  <path d="M190 170 L110 256 L190 342 M322 170 L402 256 L322 342" fill="none" stroke="#e8e3d8" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/><path d="M285 150 L227 362" stroke="#b7a98a" stroke-width="24" stroke-linecap="round"/>
+  <text x="256" y="462" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="4" fill="#e8e3d8">CODE</text>
+</svg>

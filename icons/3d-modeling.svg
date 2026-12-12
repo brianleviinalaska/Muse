@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#3f4a3c"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#d8d2c4" stroke-width="14"/>
+  <path d="M256 120 L380 190 L380 330 L256 400 L132 330 L132 190 Z" fill="none" stroke="#e8e3d8" stroke-width="22" stroke-linejoin="round"/><path d="M132 190 L256 260 L380 190 M256 260 L256 400" fill="none" stroke="#e8e3d8" stroke-width="18" stroke-linejoin="round"/>
+  <text x="256" y="462" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="4" fill="#e8e3d8">3D</text>
+</svg>

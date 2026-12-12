@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#4c3428"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#d8d2c4" stroke-width="14"/>
+  <path d="M256 115 C300 180 365 215 365 300 C365 370 315 405 256 405 C197 405 147 370 147 300 C147 250 180 220 205 185 C215 225 235 240 256 245 C240 200 245 155 256 115 Z" fill="#a85f3d"/><path d="M256 245 C285 285 310 305 310 345 C310 380 285 398 256 398 C227 398 202 380 202 345 C202 310 232 285 256 245 Z" fill="#d9b380"/>
+  <text x="256" y="462" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="4" fill="#e8e3d8">DOOM</text>
+</svg>

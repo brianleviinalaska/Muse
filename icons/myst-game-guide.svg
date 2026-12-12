@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#4a4034"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#d8d2c4" stroke-width="14"/>
+  <path d="M256 165 C215 135 160 130 118 145 L118 360 C160 345 215 350 256 380 C297 350 352 345 394 360 L394 145 C352 130 297 135 256 165 Z" fill="none" stroke="#e8e3d8" stroke-width="22" stroke-linejoin="round"/><path d="M256 165 L256 380" stroke="#b7a98a" stroke-width="16"/>
+  <text x="256" y="462" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="4" fill="#e8e3d8">MYST</text>
+</svg>

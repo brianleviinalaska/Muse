@@ -29,62 +29,117 @@ present, else npm; if neither is installed the launcher prints the Bun
 install steps from bun.sh), starts it, and opens your browser. Press
 **Control + C** in Terminal to stop.
 
-### 3D Modeling
+<p align="center">
+  <img src="icons/3d-modeling.svg" alt="3D Modeling icon" width="180">
+</p>
+
+## 3D Modeling
+
+<p align="center">Create and edit 3D models in the browser, with an orbitable viewport, addable shapes, preset scenes, drag-to-move, and Printables import.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`3d-modeling/`](3d-modeling/) · Runs at http://127.0.0.1:5174/ · Launcher: `3d-modeling/START.command`
 
-### Coding
+---
+
+<p align="center">
+  <img src="icons/coding.svg" alt="Coding icon" width="180">
+</p>
+
+## Coding
+
+<p align="center">A live HTML, CSS, and JavaScript playground with file tabs, a preview pane, a console, starter projects, snippets, and coding challenges.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`coding/`](coding/) · Runs at http://127.0.0.1:5175/ · Launcher: `coding/START.command`
 
-### Myst Game Guide
+---
+
+<p align="center">
+  <img src="icons/myst-game-guide.svg" alt="Myst Game Guide icon" width="180">
+</p>
+
+## Myst Game Guide
+
+<p align="center">A complete Myst guide with a walkthrough, puzzle solutions, all four Ages, and tips for finishing the game.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`myst-game-guide/`](myst-game-guide/) · Runs at http://127.0.0.1:5176/ · Launcher: `myst-game-guide/START.command`
 
-### Tech To-Do List
+---
+
+<p align="center">
+  <img src="icons/tech-to-do-list.svg" alt="Tech To-Do List icon" width="180">
+</p>
+
+## Tech To-Do List
+
+<p align="center">A terminal-style weekly task queue with categories, priorities, notes, checklists, drag-to-move ordering, and a Sunday check reset.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`tech-to-do-list/`](tech-to-do-list/) · Runs at http://127.0.0.1:5177/ · Launcher: `tech-to-do-list/START.command`
 
-### Lightroom Classic
+---
+
+<p align="center">
+  <img src="icons/lightroom-classic.svg" alt="Lightroom Classic icon" width="180">
+</p>
+
+## Lightroom Classic
+
+<p align="center">A faithful Lightroom Classic replica with Library, Develop, Map, Book, Slideshow, Print, and Web modules, with your catalog kept on your Mac.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`lightroom-classic/`](lightroom-classic/) · Runs at http://127.0.0.1:5178/ · Launcher: `lightroom-classic/START.command`
 
-### Halo CE
+---
+
+<p align="center">
+  <img src="icons/halo-ce.svg" alt="Halo CE icon" width="180">
+</p>
+
+## Halo CE
+
+<p align="center">A playable Halo: Combat Evolved-style first-person shooter with missions, enemies, weapons, classic Halo controls, and scoring.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`halo-ce/`](halo-ce/) · Runs at http://127.0.0.1:5179/ · Launcher: `halo-ce/START.command`
 
-### DOOM
+---
+
+<p align="center">
+  <img src="icons/doom.svg" alt="DOOM icon" width="180">
+</p>
+
+## DOOM
+
+<p align="center">A playable DOOM-style raycast shooter with three levels, demons, weapons, a plasma gun, an original synth-metal soundtrack, and UniFi key cards that stand out.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`doom/`](doom/) · Runs at http://127.0.0.1:5180/ · Launcher: `doom/START.command`
 
-### Ringworld Skate (SKATE, HALO, Minecraft Mashup)
+---
+
+<p align="center">
+  <img src="icons/skate-halo-minecraft-mashup.svg" alt="Ringworld Skate icon" width="180">
+</p>
+
+## Ringworld Skate
+
+<p align="center">SKATE, HALO, and Minecraft in one mashup: skate a voxel ringworld arena, build and mine blocks, and fight with classic Halo controls.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
-Folder: [`skate-halo-minecraft-mashup/`](skate-halo-minecraft-mashup/) · Runs at http://127.0.0.1:5173/ · Launcher: `skate-halo-minecraft-mashup/START.command` (also `PLAY.command`)
 
+---
 
 ## Download
 
