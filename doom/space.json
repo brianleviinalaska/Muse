@@ -1,8 +1,0 @@
-{
-  "description": "A playable DOOM-style first-person shooter game with levels, demons, weapons, and scoring.",
-  "entry": "client/dist/index.html",
-  "name": "DOOM",
-  "platformVersion": 33,
-  "runtime": "typescript",
-  "slug": "doom"
-}
