@@ -1,9 +1,0 @@
-{
-  "description": "A 3D modeling space for creating and editing 3D models in the browser.",
-  "entry": "index.html",
-  "managedCronJobs": [],
-  "name": "3D Modeling",
-  "platformVersion": 15,
-  "runtime": "static",
-  "slug": "3d-modeling"
-}
