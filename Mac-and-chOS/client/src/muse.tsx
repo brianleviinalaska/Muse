@@ -718,7 +718,7 @@ export function runDesktopCommand(
         stopwatch: { ...sw, laps: [elapsed, ...sw.laps] },
       });
       reply = `Lap ${sw.laps.length + 1}: ${fmtDuration(Math.round(elapsed / 1000))}.`;
-    } else if (lower.includes("stop") || lower.includes("pause")) {
+    } else if (/\b(stop|pause|halt)\b/.test(lower)) {
       if (!sw.startedAt) return { reply: "The stopwatch isn't running." };
       writeClockStore(os, {
         ...store,
