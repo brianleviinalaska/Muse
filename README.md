@@ -19,8 +19,9 @@ needed. Data/scores/catalogs are saved in your browser on your computer
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
 </p>
 
-Click a badge above or below to download this repo as a ZIP
-(`Muse-main.zip`), unzip it, open the app folder you want, and double-click
+Click a badge above or below to download this whole repo as a ZIP
+(`Muse-main.zip`) — every badge downloads all nine apps, not just the
+one above it —, unzip it, open the app folder you want, and double-click
 **`START.command`**. If macOS says it can't verify the file, right-click it,
 choose **Open**, then **Open** again. If double-clicking just opens it as
 text, run `chmod +x START.command` in Terminal in that folder, then
@@ -141,6 +142,21 @@ install steps from bun.sh), starts it, and opens your browser. Press
 
 ---
 
+
+<p align="center">
+  <img src="icons/macos-vm.svg" alt="macOS VM icon" width="180">
+</p>
+
+## macOS VM
+
+<p align="center">A full macOS-style desktop in the browser — menu bar, Dock, Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem. Not a real Apple macOS virtual machine; native Mac apps can't run in it.</p>
+
+<p align="center">
+  <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
+</p>
+
+---
+
 ## Download
 
 ### Download everything as a ZIP (easiest, no Git needed)
@@ -190,6 +206,7 @@ dependencies.)
 - `myst-game-guide/` — Myst Game Guide: walkthroughs for Myst Island and all four Ages.
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup: Ringworld Skate, a voxel arena mashup with classic Halo controls.
+- `macos-vm/` — macOS VM: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
 
 ## Contributors
 
@@ -203,17 +220,19 @@ Meta Muse (Raven) is a contributor to all of these apps:
 - `myst-game-guide/` — Myst Game Guide — contributor: Meta Muse
 - `doom/` — DOOM — contributor: Meta Muse
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup — contributor: Meta Muse
+- `macos-vm/` — macOS VM — contributor: Meta Muse
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
 
 ## Notes
 
-- All eight apps are standalone macOS downloads now: public npm dependencies
+- All nine apps are standalone macOS downloads now: public npm dependencies
   only, no Muse runtime, no `node_modules` in the download (the launcher
   installs on first run).
 - Binary assets (icons, hero images) are in the per-app ZIPs Muse made for
   Brian; a GitHub ZIP may be missing a few images (for example the Myst hero
-  image and app icons) because this repo snapshot is text-only. The apps
-  still run.
+  image, app icons, and the macOS VM Spotify cover art) because this repo
+  snapshot is text-only. The apps still run; macOS VM uses placeholder
+  cover art in the GitHub copy.
 - These are not signed/notarized App Store apps — see the Gatekeeper note at
   the top.
