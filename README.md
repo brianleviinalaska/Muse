@@ -144,10 +144,10 @@ install steps from bun.sh), starts it, and opens your browser. Press
 
 
 <p align="center">
-  <img src="icons/macos-vm.svg" alt="macOS VM icon" width="180">
+  <img src="icons/mac-and-chos.svg" alt="Mac-and-chOS icon" width="180">
 </p>
 
-## macOS VM
+## Mac-and-chOS
 
 <p align="center">A full macOS-style desktop in the browser — menu bar, Dock, Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem. Not a real Apple macOS virtual machine; native Mac apps can't run in it.</p>
 
@@ -206,7 +206,7 @@ dependencies.)
 - `myst-game-guide/` — Myst Game Guide: walkthroughs for Myst Island and all four Ages.
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup: Ringworld Skate, a voxel arena mashup with classic Halo controls.
-- `macos-vm/` — macOS VM: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
+- `mac-and-chos/` — Mac-and-chOS: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
 
 ## Contributors
 
@@ -220,7 +220,7 @@ Meta Muse (Raven) is a contributor to all of these apps:
 - `myst-game-guide/` — Myst Game Guide — contributor: Meta Muse
 - `doom/` — DOOM — contributor: Meta Muse
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup — contributor: Meta Muse
-- `macos-vm/` — macOS VM — contributor: Meta Muse
+- `mac-and-chos/` — Mac-and-chOS — contributor: Meta Muse
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
 
@@ -231,8 +231,8 @@ See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
   installs on first run).
 - Binary assets (icons, hero images) are in the per-app ZIPs Muse made for
   Brian; a GitHub ZIP may be missing a few images (for example the Myst hero
-  image, app icons, and the macOS VM Spotify cover art) because this repo
-  snapshot is text-only. The apps still run; macOS VM uses placeholder
-  cover art in the GitHub copy.
+  image, app icons, and the Mac-and-chOS Golden Gate wallpaper photo) because this repo
+  snapshot is text-only. The apps still run; Mac-and-chOS uses a gradient
+  Golden Gate stand-in in the GitHub copy.
 - These are not signed/notarized App Store apps — see the Gatekeeper note at
   the top.

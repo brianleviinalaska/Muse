@@ -12,4 +12,4 @@ Meta Muse (Raven) is a contributor to all of the apps in this repo.
 | Myst Game Guide | `myst-game-guide/` | Meta Muse |
 | DOOM | `doom/` | Meta Muse |
 | SKATE, HALO, Minecraft Mashup | `skate-halo-minecraft-mashup/` | Meta Muse |
-| macOS VM | `macos-vm/` | Meta Muse |
+| Mac-and-chOS | `mac-and-chos/` | Meta Muse |
