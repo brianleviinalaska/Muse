@@ -798,6 +798,7 @@ export const api = {
     appearance?: "light" | "dark" | "auto";
     wallpaper?: string;
     accent?: string;
+    remember?: boolean;
   }) {
     const s = load();
     const email = normalizeEmail(args.email);
@@ -867,7 +868,7 @@ export const api = {
     const token = await issueSession(s, email);
     return { ok: true, error: "", account: accountOut(account), token };
   },
-  async signIn(args: { email: string; password: string }) {
+  async signIn(args: { email: string; password: string; remember?: boolean }) {
     const s = load();
     const account = accountByEmail(s, args.email);
     if (!account) {
@@ -886,6 +887,50 @@ export const api = {
     }
     const token = await issueSession(s, account.email);
     return { ok: true, error: "", account: accountOut(account), token };
+  },
+  // Standalone remembered sign-in: browser storage persists on Brian's
+  // own Mac, so resume from the session the client kept (validated
+  // against the stored sessions) and preselect the remembered account.
+  // Logging out revokes the session, so it stops resuming.
+  async resumeSession(_args: Record<string, never>) {
+    const s = load();
+    let remembered: { id: string; email: string; name: string } | null = null;
+    let token = "";
+    try {
+      const raw = localStorage.getItem("mac-and-chos.remembered-account.v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { id?: unknown; email?: unknown; name?: unknown };
+        if (typeof parsed.id === "string" && parsed.id) {
+          remembered = {
+            id: parsed.id,
+            email: typeof parsed.email === "string" ? parsed.email : "",
+            name: typeof parsed.name === "string" ? parsed.name : "",
+          };
+        }
+      }
+      const rawSession = localStorage.getItem("mac-and-chos.session.v1");
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession) as { token?: unknown };
+        if (typeof parsed.token === "string") token = parsed.token;
+      }
+    } catch {
+      /* storage unavailable */
+    }
+    const account = token ? await sessionAccount(s, token) : null;
+    if (account) {
+      remembered = { id: nameOf(account.home), email: account.email, name: account.name };
+      return { account: accountOut(account), token, remembered };
+    }
+    return { account: null, token: "", remembered };
+  },
+  // Standalone: the remembered sign-in is the client-kept session
+  // (browser storage persists here); turning it off clears that copy
+  // so reopening lands on the login screen with the account preselected.
+  async setRememberedSignIn(args: { token: string; remember: boolean }) {
+    if (!args.remember) {
+      try { localStorage.removeItem("mac-and-chos.session.v1"); } catch { /* ignore */ }
+    }
+    return ok;
   },
   async signOut(args: { token: string }) {
     const s = load();
@@ -1223,6 +1268,33 @@ export const api = {
     };
   },
 
+  // Real Gmail sync/send only works in the Muse space (connected
+  // Gmail); standalone Mail sends through the real Mail app bridge on
+  // Brian's Mac instead. These stubs keep the shapes honest.
+  async getGmailMail(_args: { token: string }) {
+    return {
+      connected: false,
+      email: "",
+      messages: [] as Array<{
+        id: string; box: "inbox" | "drafts" | "sent" | "trash";
+        to: string; from: string; cc: string; subject: string;
+        body: string; snippet: string; date: string; read: boolean;
+        starred: boolean; source: "gmail"; attachments: string[]; labels: string[]; unread: boolean;
+      }>,
+      syncedAt: null as string | null,
+      status: { running: false, asOf: "", error: "Gmail sync only works in the Muse space." },
+      sendStatus: { running: false, asOf: "", error: "" },
+      sendState: null as null | { state: string; at: string; to: string; error: string },
+    };
+  },
+  async refreshGmailMail(_args: { token: string }) {
+    return { status: { running: false, asOf: "", error: "Gmail sync only works in the Muse space." } };
+  },
+  async sendGmailMail(_args: {
+    token: string; to: string; subject: string; body: string; replyToId: string;
+  }) {
+    return { ok: false, error: "Gmail sending only works in the Muse space — standalone sends through the Mail app on this Mac." };
+  },
   async findFullTrack(args: { title: string; artist: string; durationMs: number }) {
     // Standalone: same official-audio match as the Muse space, fetched
     // directly by your browser. If YouTube blocks the cross-origin read,

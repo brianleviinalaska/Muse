@@ -151,7 +151,15 @@ function deviceVoices(): SpeechSynthesisVoice[] {
   });
 }
 
-/** Speaks `text` in Raven's chosen voice. Returns false if no speech. */
+/**
+ * Speaks `text` in Raven's chosen voice. Returns false if no speech.
+ * `onDone` is guaranteed to fire exactly once: some browsers silently
+ * drop an utterance (autoplay policy, no voices, Chrome's paused-
+ * synthesis bug) and never fire onend/onerror, which used to leave the
+ * Siri call stuck "speaking" and never start listening. A watchdog
+ * sized to the text length covers that, and resume() nudges Chrome
+ * out of its long-utterance pause.
+ */
 export function speakAsRaven(
   text: string,
   prefs: VoicePrefs,
@@ -161,6 +169,16 @@ export function speakAsRaven(
     onDone?.();
     return false;
   }
+  let resume: ReturnType<typeof setInterval> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (resume !== undefined) clearInterval(resume);
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    onDone?.();
+  };
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
@@ -168,12 +186,24 @@ export function speakAsRaven(
     if (voice) utter.voice = voice;
     utter.pitch = prefs.pitch;
     utter.rate = prefs.rate;
-    utter.onend = () => onDone?.();
-    utter.onerror = () => onDone?.();
+    utter.onend = finish;
+    utter.onerror = finish;
     window.speechSynthesis.speak(utter);
+    resume = setInterval(() => {
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        /* no speech */
+      }
+    }, 4000);
+    const estimateMs = Math.min(
+      60000,
+      2000 + (text.length * 110) / Math.max(0.5, prefs.rate),
+    );
+    watchdog = setTimeout(finish, estimateMs);
     return true;
   } catch {
-    onDone?.();
+    finish();
     return false;
   }
 }
@@ -789,9 +819,15 @@ export function runDesktopCommand(
       subject = body.length > 48 ? `${body.slice(0, 45)}…` : body;
     }
 
-    if (os.mailBridge || draftOnly || !to.includes("@")) {
-      // Real sending (standalone) or an unfinished draft: fill the
-      // compose window; the Send click stays the user's.
+    // On Brian's account, Mail is his real Gmail once connected (the
+    // server records that in gmail.meta.v1, visible in his settings).
+    const gmailConnected =
+      os.isOwner &&
+      readJsonSetting<{ connected?: boolean }>(os, "gmail.meta.v1", {})
+        .connected === true;
+    if (os.mailBridge || gmailConnected || draftOnly || !to.includes("@")) {
+      // Real sending (Gmail or standalone) or an unfinished draft: fill
+      // the compose window; the Send click stays the user's.
       dispatchAppCommand(os, {
         app: "mail",
         action: "compose",
@@ -803,9 +839,11 @@ export function runDesktopCommand(
       return {
         reply: !to.includes("@")
           ? `I opened Mail with a draft to ${to} — add their email address, check it over, and hit Send.`
-          : os.mailBridge
-            ? `Ready in Mail, addressed to ${to}. Hit Send and it goes through Mail on your Mac.`
-            : `Draft ready in Mail to ${to} — add what you'd like to say and hit Send.`,
+          : gmailConnected
+            ? `Ready in Mail, addressed to ${to}. Hit Send and it goes out through your Gmail — Muse may ask you to approve it.`
+            : os.mailBridge
+              ? `Ready in Mail, addressed to ${to}. Hit Send and it goes through Mail on your Mac.`
+              : `Draft ready in Mail to ${to} — add what you'd like to say and hit Send.`,
         closeAfter: true,
       };
     }
@@ -832,7 +870,9 @@ export function runDesktopCommand(
     dispatchAppCommand(os, { app: "mail", action: "showSent", messageId: msg.id });
     openSoon("mail");
     return {
-      reply: `Done — your email to ${to} is in Mail's Sent. In this space Mail is local-only, so it stays on this desktop; the standalone app on your Mac sends for real.`,
+      reply: os.isOwner
+        ? `Done — your email to ${to} is in Mail's Sent, but Gmail isn't connected yet, so it stayed on this desktop. Connect Gmail in Mail and Send will deliver for real.`
+        : `Done — your email to ${to} is in Mail's Sent. On this account Mail is local-only, so it stays on this desktop.`,
       closeAfter: true,
     };
   }
@@ -862,6 +902,22 @@ export function runDesktopCommand(
     }
     const name = titleCaseName(nameRaw.replace(/\s+saying$/, ""));
     if (!name) return { reply: "Who should I message?" };
+
+    // iMessage sign-in comes first, like a real Mac: Apple Account
+    // email + phone number, no password.
+    const identity = readJsonSetting<{ appleEmail?: string; phone?: string } | null>(
+      os,
+      "app.messages.identity.v1",
+      null,
+    );
+    if (!identity?.phone) {
+      openSoon("messages");
+      return {
+        reply:
+          "Sign in to iMessage first — Messages is open with the sign-in screen. It asks for your Apple Account email and phone number, no password.",
+        closeAfter: true,
+      };
+    }
 
     if (os.messagesBridge) {
       // Real iMessage: prefill the thread; Send click stays the user's.
@@ -1382,6 +1438,16 @@ export function MuseApp({ os }: AppProps) {
 }
 
 // ---------------- Siri: no-video call with Raven ----------------
+//
+// Voice-first: the call listens continuously and recovers on its own.
+// The old flow ran one non-continuous recognition and dumped Brian into
+// "type to Raven" on the first error — and "no-speech" fires after a
+// few seconds of silence, so pausing to think ended the call's voice
+// for good. Now no-speech/aborted/network errors and recognition
+// ending just restart listening; only a real microphone block (or a
+// browser with no speech recognition at all) stops voice, and then a
+// big Tap to talk button retries from a direct tap. The keyboard only
+// opens when Brian taps Type (or voice is truly unavailable).
 
 type CallStatus =
   | "calling"
@@ -1389,7 +1455,7 @@ type CallStatus =
   | "thinking"
   | "speaking"
   | "muted"
-  | "typing";
+  | "blocked";
 
 interface RecognitionLike {
   lang: string;
@@ -1397,11 +1463,14 @@ interface RecognitionLike {
   continuous: boolean;
   onresult:
     | ((e: {
-        results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
+        resultIndex: number;
+        results: ArrayLike<
+          ArrayLike<{ transcript: string }> & { isFinal: boolean }
+        >;
       }) => void)
     | null;
   onend: (() => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
   start: () => void;
   stop: () => void;
 }
@@ -1447,6 +1516,16 @@ export function RavenCall({
   const handleUtteranceRef = useRef<(text: string) => Promise<void>>(
     async () => undefined,
   );
+  // Voice-loop bookkeeping. wantListen = the call should be hearing
+  // Brian; handling = Raven is thinking/speaking, so recognition is
+  // paused (it would hear Raven through the speakers otherwise).
+  const wantListenRef = useRef(false);
+  const handlingRef = useRef(false);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const instantEndsRef = useRef(0);
+  const networkErrorsRef = useRef(0);
+  // Invalidates a pending speak() callback when Brian barges in.
+  const speakGenRef = useRef(0);
 
   useEffect(() => {
     const t = setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -1457,7 +1536,11 @@ export function RavenCall({
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [transcript, interim, status]);
 
-  const stopListening = useCallback(() => {
+  const stopRecognition = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
     try {
       recRef.current?.stop();
     } catch {
@@ -1466,85 +1549,199 @@ export function RavenCall({
     recRef.current = null;
   }, []);
 
-  const startListening = useCallback(() => {
-    if (endedRef.current || mutedRef.current) return;
+  const blockVoice = useCallback(
+    (note: string, openKeyboard: boolean) => {
+      wantListenRef.current = false;
+      stopRecognition();
+      setInterim("");
+      setStatus("blocked");
+      setVoiceNote(note);
+      if (openKeyboard) setShowKeyboard(true);
+    },
+    [stopRecognition],
+  );
+
+  const startRecognitionRef = useRef<() => void>(() => undefined);
+
+  const scheduleRestart = useCallback((delayMs: number) => {
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+    }
+    restartTimerRef.current = setTimeout(() => {
+      restartTimerRef.current = null;
+      startRecognitionRef.current();
+    }, delayMs);
+  }, []);
+
+  const startRecognition = useCallback(() => {
+    if (
+      endedRef.current ||
+      mutedRef.current ||
+      handlingRef.current ||
+      !wantListenRef.current ||
+      recRef.current
+    ) {
+      return;
+    }
     const Ctor = recognitionCtor();
     if (!Ctor) {
-      setStatus("typing");
-      setShowKeyboard(true);
-      setVoiceNote(
-        "Voice input isn't available in this browser — type to Raven below.",
+      blockVoice(
+        "This browser doesn't offer voice input, so Raven can't hear you here. Type below — or open Mac-and-chOS in Chrome or Safari, where the call listens.",
+        true,
       );
       return;
     }
-    stopListening();
+    let rec: RecognitionLike;
     try {
-      const rec = new Ctor();
-      rec.lang = "en-US";
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.onresult = (e) => {
-        let text = "";
-        let final = false;
-        for (let i = 0; i < e.results.length; i++) {
-          const result = e.results[i];
-          if (!result) continue;
-          text += result[0]?.transcript ?? "";
-          if (result.isFinal) final = true;
+      rec = new Ctor();
+    } catch {
+      blockVoice(
+        "Voice input couldn't start. Use the Tap to talk button to try again, or type below.",
+        false,
+      );
+      return;
+    }
+    rec.lang = "en-US";
+    rec.interimResults = true;
+    rec.continuous = true;
+    const startedAt = Date.now();
+    let heardResult = false;
+    let processed = 0;
+    rec.onresult = (e) => {
+      heardResult = true;
+      instantEndsRef.current = 0;
+      networkErrorsRef.current = 0;
+      let interimText = "";
+      let finalText = "";
+      for (let i = processed; i < e.results.length; i++) {
+        const result = e.results[i];
+        if (!result) continue;
+        const text = result[0]?.transcript ?? "";
+        if (result.isFinal) {
+          finalText += text;
+          processed = i + 1;
+        } else {
+          interimText += text;
         }
-        setInterim(text);
-        if (final && text.trim()) {
-          setInterim("");
-          void handleUtteranceRef.current(text.trim());
-        }
-      };
-      rec.onerror = () => {
-        if (endedRef.current || mutedRef.current) return;
-        setStatus("typing");
-        setShowKeyboard(true);
-        setVoiceNote(
-          "I couldn't hear that — microphone permission may be off. Type below, or tap the mic to try again.",
+      }
+      if (finalText.trim()) {
+        setInterim("");
+        void handleUtteranceRef.current(finalText.trim());
+      } else {
+        setInterim(interimText);
+      }
+    };
+    rec.onerror = (e) => {
+      const code = e.error;
+      if (code === "no-speech" || code === "aborted") {
+        // Silence or a restart — normal. onend restarts listening;
+        // the call stays a call.
+        setInterim("");
+        return;
+      }
+      if (
+        code === "not-allowed" ||
+        code === "service-not-allowed" ||
+        code === "audio-capture"
+      ) {
+        blockVoice(
+          "Raven can't use the microphone — permission is off for this site or app. Allow microphone access, then use the Tap to talk button. Typing works too (tap Type).",
+          false,
         );
-      };
-      rec.onend = () => {
-        if (recRef.current === rec) recRef.current = null;
-      };
-      recRef.current = rec;
-      setStatus("listening");
+        return;
+      }
+      if (code === "network") {
+        networkErrorsRef.current += 1;
+        if (networkErrorsRef.current > 6) {
+          blockVoice(
+            "Voice input keeps losing its connection. Use the Tap to talk button to try again, or type below.",
+            false,
+          );
+        }
+        // Otherwise onend restarts listening.
+        return;
+      }
+      // Anything else: let onend restart listening.
+    };
+    rec.onend = () => {
+      if (recRef.current === rec) recRef.current = null;
+      if (
+        endedRef.current ||
+        mutedRef.current ||
+        handlingRef.current ||
+        !wantListenRef.current
+      ) {
+        return;
+      }
+      // Guard against a recognition that dies instantly over and over
+      // (broken mic service) spinning in a tight restart loop.
+      if (!heardResult && Date.now() - startedAt < 700) {
+        instantEndsRef.current += 1;
+        if (instantEndsRef.current >= 12) {
+          blockVoice(
+            "The microphone keeps stopping. Check microphone permission for this site or app, then use the Tap to talk button — or type below.",
+            false,
+          );
+          return;
+        }
+      } else {
+        instantEndsRef.current = 0;
+      }
+      scheduleRestart(300);
+    };
+    recRef.current = rec;
+    try {
       rec.start();
     } catch {
-      setStatus("typing");
-      setShowKeyboard(true);
-      setVoiceNote("Voice input couldn't start — type to Raven below.");
+      if (recRef.current === rec) recRef.current = null;
+      scheduleRestart(600);
     }
-  }, [stopListening]);
+  }, [blockVoice, scheduleRestart]);
+  startRecognitionRef.current = startRecognition;
 
+  const startListening = useCallback(() => {
+    if (endedRef.current || mutedRef.current) return;
+    wantListenRef.current = true;
+    if (handlingRef.current) return;
+    setStatus("listening");
+    startRecognition();
+  }, [startRecognition]);
+
+  // Speaks, then runs `after` exactly once — even if the browser drops
+  // the utterance (speakAsRaven's watchdog) or the speaker is off.
   const speak = useCallback((text: string, after?: () => void) => {
-    if (!speakerRef.current || !("speechSynthesis" in window)) {
+    const gen = ++speakGenRef.current;
+    const runAfter = () => {
+      if (endedRef.current || gen !== speakGenRef.current) return;
       after?.();
+    };
+    if (!speakerRef.current || !("speechSynthesis" in window)) {
+      runAfter();
       return;
     }
     setStatus("speaking");
-    speakAsRaven(text, voicePrefsRef.current, () => {
-      if (!endedRef.current) after?.();
-    });
+    speakAsRaven(text, voicePrefsRef.current, runAfter);
   }, []);
 
   const endCall = useCallback(() => {
     endedRef.current = true;
-    stopListening();
+    wantListenRef.current = false;
+    speakGenRef.current += 1;
+    stopRecognition();
     try {
       window.speechSynthesis?.cancel();
     } catch {
       /* no speech */
     }
     onClose();
-  }, [onClose, stopListening]);
+  }, [onClose, stopRecognition]);
 
   const handleUtterance = useCallback(
     async (text: string) => {
-      if (endedRef.current) return;
-      stopListening();
+      if (endedRef.current || handlingRef.current) return;
+      handlingRef.current = true;
+      stopRecognition();
+      setInterim("");
       const withUser: ChatMessage[] = [
         ...transcriptRef.current,
         { role: "user", content: text },
@@ -1552,56 +1749,44 @@ export function RavenCall({
       transcriptRef.current = withUser;
       setTranscript(withUser);
 
-      const command = runDesktopCommand(text, os, openApp);
-      if (command) {
+      const finishTurn = (reply: string, closeAfter: boolean) => {
         const next: ChatMessage[] = [
           ...withUser,
-          { role: "raven", content: command.reply },
+          { role: "raven", content: reply },
         ];
         transcriptRef.current = next;
         setTranscript(next);
-        speak(command.reply, () => {
-          if (command.closeAfter) endCall();
+        speak(reply, () => {
+          handlingRef.current = false;
+          if (closeAfter) endCall();
           else startListening();
         });
-        if (!speakerRef.current) {
-          if (command.closeAfter) setTimeout(endCall, 700);
-          else startListening();
-        }
+      };
+
+      const command = runDesktopCommand(text, os, openApp);
+      if (command) {
+        finishTurn(command.reply, Boolean(command.closeAfter));
         return;
       }
       setStatus("thinking");
       try {
         const reply = await askRaven(os, "call", withUser);
         if (endedRef.current) return;
-        const next: ChatMessage[] = [
-          ...withUser,
-          { role: "raven", content: reply },
-        ];
-        transcriptRef.current = next;
-        setTranscript(next);
-        speak(reply, () => startListening());
-        if (!speakerRef.current) startListening();
+        finishTurn(reply, false);
       } catch {
         if (endedRef.current) return;
-        const reply =
-          "I couldn't reach Raven just now. Check your connection and try again.";
-        const next: ChatMessage[] = [
-          ...withUser,
-          { role: "raven", content: reply },
-        ];
-        transcriptRef.current = next;
-        setTranscript(next);
-        setStatus("typing");
-        setShowKeyboard(true);
+        finishTurn(
+          "I couldn't reach Raven just now. Check your connection and say that again.",
+          false,
+        );
       }
     },
-    [endCall, openApp, os, speak, startListening, stopListening],
+    [endCall, openApp, os, speak, startListening, stopRecognition],
   );
   handleUtteranceRef.current = handleUtterance;
 
-  // Greet, then listen. The click that opened the call is the user
-  // gesture browsers require for speech.
+  // Greet, then listen. Listening is guaranteed to start: speak()'s
+  // callback fires even if the browser swallows the greeting.
   const greetedRef = useRef(false);
   useEffect(() => {
     if (greetedRef.current) return;
@@ -1609,10 +1794,13 @@ export function RavenCall({
     const greeting = `Hi ${first}, it's Raven. What can I do for you?`;
     transcriptRef.current = [{ role: "raven", content: greeting }];
     setTranscript(transcriptRef.current);
+    handlingRef.current = true;
     const t = setTimeout(() => {
-      speak(greeting, () => startListening());
-      if (!speakerRef.current) startListening();
-    }, 650);
+      speak(greeting, () => {
+        handlingRef.current = false;
+        startListening();
+      });
+    }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1620,22 +1808,50 @@ export function RavenCall({
   useEffect(
     () => () => {
       endedRef.current = true;
-      stopListening();
+      wantListenRef.current = false;
+      speakGenRef.current += 1;
+      stopRecognition();
       try {
         window.speechSynthesis?.cancel();
       } catch {
         /* no speech */
       }
     },
-    [stopListening],
+    [stopRecognition],
   );
 
+  // Direct tap: the user gesture browsers want for microphone and
+  // speech. Also barges in while Raven is talking.
+  const tapToTalk = useCallback(() => {
+    if (endedRef.current) return;
+    speakGenRef.current += 1;
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      /* no speech */
+    }
+    handlingRef.current = false;
+    instantEndsRef.current = 0;
+    networkErrorsRef.current = 0;
+    setVoiceNote("");
+    if (mutedRef.current) {
+      mutedRef.current = false;
+      setMuted(false);
+    }
+    startListening();
+  }, [startListening]);
+
   const toggleMute = () => {
+    if (status === "blocked") {
+      tapToTalk();
+      return;
+    }
     const next = !muted;
     setMuted(next);
     mutedRef.current = next;
     if (next) {
-      stopListening();
+      wantListenRef.current = false;
+      stopRecognition();
       setInterim("");
       setStatus("muted");
     } else {
@@ -1653,7 +1869,8 @@ export function RavenCall({
       } catch {
         /* no speech */
       }
-      if (status === "speaking") startListening();
+      // Cancelling fires the utterance callback, which restarts
+      // listening; if Raven wasn't speaking, nothing else changes.
     }
   };
 
@@ -1661,14 +1878,14 @@ export function RavenCall({
     status === "calling"
       ? "Calling Raven…"
       : status === "listening"
-        ? "Listening…"
+        ? "Listening — just talk"
         : status === "thinking"
           ? "Raven is thinking…"
           : status === "speaking"
             ? "Raven is speaking…"
             : status === "muted"
               ? "You're muted"
-              : "Type to Raven";
+              : "Raven can't hear you";
   const timer = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   const active = status === "listening" || status === "speaking";
 
@@ -1682,7 +1899,15 @@ export function RavenCall({
       aria-label="Siri call with Raven"
     >
       <div className="mac-glass flex max-h-full w-[min(420px,94vw)] flex-col items-center rounded-[28px] px-6 pb-6 pt-8 text-white">
-        <RavenAvatar size={104} pulse={status === "calling"} />
+        <button
+          type="button"
+          aria-label="Tap to talk to Raven"
+          title="Tap to talk"
+          onClick={tapToTalk}
+          className="rounded-full transition active:scale-95"
+        >
+          <RavenAvatar size={104} pulse={status === "calling"} />
+        </button>
         <h2 className="mt-4 text-[24px] font-bold">Raven</h2>
         <p className="mt-0.5 text-[13px] text-white/70">
           Muse call · no video · {timer}
@@ -1737,6 +1962,17 @@ export function RavenCall({
         </div>
         )}
 
+        {status === "blocked" && !showVoice && (
+          <button
+            type="button"
+            aria-label="Tap to talk"
+            onClick={tapToTalk}
+            className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-white text-[15px] font-semibold text-black shadow-[0_8px_24px_rgba(0,0,0,0.4)] transition active:scale-95"
+          >
+            <Mic size={19} /> Tap to talk
+          </button>
+        )}
+
         {showKeyboard && !showVoice && (
           <form
             className="mt-3 flex w-full gap-2"
@@ -1770,14 +2006,22 @@ export function RavenCall({
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              aria-label={muted ? "Unmute" : "Mute"}
+              aria-label={
+                status === "blocked"
+                  ? "Tap to talk"
+                  : muted
+                    ? "Unmute"
+                    : "Mute"
+              }
               aria-pressed={muted}
               onClick={toggleMute}
-              className={`${controlBtn} ${muted ? "bg-white text-black" : "bg-white/20 hover:bg-white/30"}`}
+              className={`${controlBtn} ${muted || status === "blocked" ? "bg-white text-black" : "bg-white/20 hover:bg-white/30"}`}
             >
               {muted ? <MicOff size={22} /> : <Mic size={22} />}
             </button>
-            <span className="text-[11px] text-white/75">{muted ? "Unmute" : "Mute"}</span>
+            <span className="text-[11px] text-white/75">
+              {status === "blocked" ? "Talk" : muted ? "Unmute" : "Mute"}
+            </span>
           </div>
           <div className="flex flex-col items-center gap-1.5">
             <button
@@ -1828,8 +2072,9 @@ export function RavenCall({
           </div>
         </div>
         <p className="mt-5 text-center text-[11.5px] leading-snug text-white/55">
-          Audio only — no camera. Try “Play Taylor Swift”, “Set a timer
-          for 10 minutes”, “Message Sam saying I'm on my way”, or just talk.
+          Audio only — no camera. Just talk: “Play Taylor Swift”, “Set a
+          timer for 10 minutes”, “Message Sam saying I'm on my way”. Tap
+          Raven anytime to interrupt.
         </p>
       </div>
     </div>

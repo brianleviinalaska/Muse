@@ -107,15 +107,19 @@ interface Toast {
 
 const MENU_NAMES = ["File", "Edit", "View", "Window", "Help"] as const;
 
-// The signed-in account for THIS browser/device. A new person on their
-// own device starts with no session — signed out, never on Brian's
-// account by default — and signs in (or creates an account) with their
-// own email at the login screen. After that, this device remembers the
-// account: reopening Mac-and-chOS resumes that account's desktop
-// (unless "Keep me signed in on this device" was turned off), and the
-// login screen preselects the last account used here after log out,
-// restart, or shut down. Logging out revokes and clears the session;
-// only the account's identity stays remembered for the picker.
+// The signed-in account for THIS person. A new person starts with no
+// session — signed out, never on Brian's account by default — and
+// signs in (or creates an account) with their own email at the login
+// screen. After that, Mac-and-chOS remembers the account server-side,
+// keyed by the person's Muse identity (resumeSession): the shell's
+// sandboxed frame does not keep localStorage between opens, so
+// browser storage alone forgot every sign-in. Reopening resumes that
+// account's desktop (unless "Keep me signed in on this device" was
+// turned off), and the login screen preselects the last account after
+// log out, restart, or shut down. Logging out revokes the session and
+// stops the resume; only the identity stays remembered for the
+// picker. localStorage below is the fallback for standalone mode,
+// where there is no Muse viewer but storage does persist.
 const SESSION_KEY = "mac-and-chos.session.v1";
 const REMEMBERED_ACCOUNT_KEY = "mac-and-chos.remembered-account.v1";
 
@@ -283,6 +287,45 @@ export function App() {
   const [bootResume, setBootResume] = useState(true);
   const [screenSaverOn, setScreenSaverOn] = useState(false);
   const bootStartRef = useRef(0);
+  // Server-side remembered sign-in (keyed by Muse viewer): asked once
+  // on open when browser storage has no session — in the Muse shell
+  // it never does, which is why sign-ins used to be forgotten. The
+  // boot screen waits for this check before choosing desktop vs login.
+  const resumeTriedRef = useRef(false);
+  const [resumeSettled, setResumeSettled] = useState(
+    () => Boolean(loadSession().token),
+  );
+  const tryResume = useCallback(async () => {
+    if (resumeTriedRef.current) return;
+    resumeTriedRef.current = true;
+    try {
+      const res = await api.resumeSession({});
+      if (res.remembered) {
+        setRememberedAccount(res.remembered);
+        storeRememberedAccount(res.remembered);
+      }
+      if (res.account && res.token) {
+        setSessionRemembered(true);
+        storeSession(res.account.email, res.token);
+        setSession({ email: res.account.email, token: res.token });
+        await queryClient
+          .fetchQuery({
+            queryKey: ["state", res.account.email],
+            queryFn: () => api.getState({ token: res.token }),
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      /* no remembered sign-in reachable — login screen it is */
+    } finally {
+      setResumeSettled(true);
+    }
+  }, [queryClient]);
+  useEffect(() => {
+    if (!loadSession().token) void tryResume();
+    // Once on open only: log out / restart must not silently resume.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const zRef = useRef(10);
   const winIdRef = useRef(1);
   const toastIdRef = useRef(1);
@@ -329,21 +372,41 @@ export function App() {
     // a wait). A slow or failed check still lands on the login screen.
     const bootElapsed = Date.now() - bootStartRef.current;
     let settled = false;
-    const finish = () => {
+    const finish = (force = false) => {
       if (settled) return;
-      settled = true;
       if (bootResume && sessionToken && account) {
+        settled = true;
         setPhase("desktop");
         return;
       }
+      // Still waiting on the server-side remembered-sign-in check.
+      if (bootResume && !resumeSettled && !force) return;
+      if (
+        bootResume &&
+        sessionToken &&
+        stateQuery.isSuccess &&
+        !account &&
+        !resumeTriedRef.current
+      ) {
+        // The stored token expired or was revoked elsewhere: forget
+        // it and fall back to the remembered sign-in before giving
+        // up to the login screen.
+        clearStoredSession();
+        setSessionRemembered(false);
+        setSession({ email: "", token: "" });
+        setResumeSettled(false);
+        void tryResume();
+        return;
+      }
+      settled = true;
       if (
         bootResume &&
         sessionToken &&
         stateQuery.isSuccess &&
         !account
       ) {
-        // The remembered session expired or was revoked elsewhere:
-        // forget the dead token, keep the account preselected.
+        // Dead token and nothing remembered: keep the account
+        // preselected at the login screen.
         clearStoredSession();
         setSessionRemembered(false);
         setSession({ email: "", token: "" });
@@ -351,11 +414,14 @@ export function App() {
       setPhase("login");
     };
     const giveUp = setTimeout(
-      finish,
+      () => finish(true),
       Math.max(0, 6000 - bootElapsed),
     );
     if (stateQuery.isSuccess || stateQuery.isError) {
-      const t = setTimeout(finish, Math.max(0, 350 - bootElapsed));
+      const t = setTimeout(
+        () => finish(),
+        Math.max(0, 350 - bootElapsed),
+      );
       return () => {
         clearTimeout(giveUp);
         clearTimeout(t);
@@ -369,6 +435,8 @@ export function App() {
     bootResume,
     sessionToken,
     account,
+    resumeSettled,
+    tryResume,
     stateQuery.isSuccess,
     stateQuery.isError,
   ]);
@@ -537,6 +605,13 @@ export function App() {
         storeSession(account.email, sessionToken);
       } else if (!remember) {
         clearStoredSession();
+      }
+      // The server-side remembered sign-in is what actually survives
+      // reopening in the Muse shell; keep it in step with the toggle.
+      if (sessionToken) {
+        void api
+          .setRememberedSignIn({ token: sessionToken, remember })
+          .catch(() => undefined);
       }
     },
     [account, sessionToken],
@@ -1226,6 +1301,12 @@ export function App() {
     setSessionRemembered(remember);
     if (remember) storeSession(signedIn.email, token);
     else clearStoredSession();
+    // Record (or clear) the server-side remembered sign-in for this
+    // viewer. Sign-in already records it; this also covers unlocking
+    // from the lock screen with the toggle changed.
+    void api
+      .setRememberedSignIn({ token, remember })
+      .catch(() => undefined);
     if (signedIn.email !== sessionEmail || token !== sessionToken) {
       setSession({ email: signedIn.email, token });
       await queryClient
@@ -1800,6 +1881,7 @@ function LoginScreen({
     const res = await api.signIn({
       email: accountEmail,
       password: accountPassword,
+      remember: keepSignedIn,
     });
     if (!res.ok || !res.account) {
       setLoginError(res.error || "Couldn't sign in. Try again.");
@@ -1956,6 +2038,7 @@ function LoginScreen({
           | "#ff453a"
           | "#bf5af2"
           | "#8e8e93",
+        remember: keepSignedIn,
       });
       if (!res.ok || !res.account) {
         setError(res.error || "Couldn't create the account. Try again.");

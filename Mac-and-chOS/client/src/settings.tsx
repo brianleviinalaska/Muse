@@ -18,6 +18,7 @@ Image as ImageIcon,
 Info,
 LayoutGrid,
 Lock,
+MessageCircle,
 Monitor,
 Moon,
 Search,
@@ -48,6 +49,7 @@ const PANES: PaneDef[] = [
   { id: "bluetooth", label: "Bluetooth", icon: <Bluetooth size={15} />, color: "#0a84ff" },
   { id: "network", label: "Network", icon: <Globe size={15} />, color: "#0a84ff" },
   { id: "notifications", label: "Notifications", icon: <Bell size={15} />, color: "#ff453a" },
+  { id: "messages", label: "Messages", icon: <MessageCircle size={15} />, color: "#34c759" },
   { id: "sound", label: "Sound", icon: <Volume2 size={15} />, color: "#ff453a" },
   { id: "focus", label: "Focus", icon: <Moon size={15} />, color: "#5e5ce6" },
   { id: "general", label: "General", icon: <Info size={15} />, color: "#8e8e93" },
@@ -283,6 +285,8 @@ function PaneBody({
   switch (pane) {
     case "account":
       return <AccountPane os={os} goPane={goPane} />;
+    case "messages":
+      return <MessagesPane os={os} />;
     case "wifi":
       return (
         <>
@@ -699,6 +703,152 @@ function PaneBody({
   }
 }
 
+// Settings > Messages: the iMessage identity for this account — Apple
+// Account email + phone number only. No Apple Account password is ever
+// asked for or stored; Mac-and-chOS cannot sign into Apple directly.
+function MessagesPane({ os }: { os: AppProps["os"] }) {
+  const identity = (() => {
+    try {
+      const raw = os.settings["app.messages.identity.v1"];
+      return raw
+        ? (JSON.parse(raw) as { appleEmail?: string; phone?: string } | null)
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+  const [appleEmail, setAppleEmail] = useState(identity?.appleEmail ?? "");
+  const [phone, setPhone] = useState(identity?.phone ?? "");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setAppleEmail(identity?.appleEmail ?? "");
+    setPhone(identity?.phone ?? "");
+    // identity fields are the real dependencies
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity?.appleEmail, identity?.phone]);
+
+  if (!identity?.appleEmail && !identity?.phone) {
+    return (
+      <>
+        <Group title="iMessage">
+          <Row
+            label="Not signed in"
+            sub="Sign in with your Apple Account email and phone number in Messages. No password is asked for — Mac-and-chOS can't sign into Apple directly."
+          >
+            <button
+              type="button"
+              className="mac-btn mac-btn-primary px-3.5 py-[4px] font-semibold"
+              onClick={() => os.openApp("messages")}
+            >
+              Open Messages
+            </button>
+          </Row>
+        </Group>
+      </>
+    );
+  }
+
+  const save = () => {
+    const email = appleEmail.trim();
+    const number = phone.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError("Enter your Apple Account email address.");
+      return;
+    }
+    if (number.replace(/\D/g, "").length < 7) {
+      setError("Enter your phone number.");
+      return;
+    }
+    setError("");
+    os.setSetting(
+      "app.messages.identity.v1",
+      JSON.stringify({
+        appleEmail: email,
+        phone: number,
+        signedInAt: new Date().toISOString(),
+      }),
+    );
+    os.notify("Messages", `iMessage identity updated to ${number}.`);
+  };
+
+  return (
+    <>
+      <Group title="iMessage">
+        <Row label="Apple Account" sub={identity.appleEmail} />
+        <Row label="Phone number" sub={identity.phone} />
+        <Row
+          label="You can be reached for messages at"
+          sub={`${identity.phone} · ${identity.appleEmail}`}
+        />
+        <Row
+          label="Start conversations from"
+          sub={identity.phone}
+        />
+      </Group>
+      <Group title="Change identity">
+        <div className="flex flex-col gap-2.5 p-3.5">
+          <label className="block">
+            <span className="mb-1 block font-medium">Apple Account email</span>
+            <input
+              aria-label="Apple Account email"
+              type="email"
+              autoComplete="email"
+              value={appleEmail}
+              onChange={(e) => setAppleEmail(e.target.value)}
+              className="h-9 w-full rounded-md bg-black/10 px-3 outline-none dark:bg-white/10"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block font-medium">Phone number</span>
+            <input
+              aria-label="Phone number"
+              type="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="h-9 w-full rounded-md bg-black/10 px-3 outline-none dark:bg-white/10"
+            />
+          </label>
+          {error && (
+            <p role="alert" className="text-[12px] font-medium text-[#ff453a]">
+              {error}
+            </p>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="mac-btn mac-btn-primary px-3.5 py-[5px] font-semibold"
+              onClick={save}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              aria-label="Sign out of iMessage"
+              className="mac-btn px-3.5 py-[5px] font-medium text-[#ff453a]"
+              onClick={() => {
+                os.setSetting("app.messages.identity.v1", "null");
+                os.notify("Messages", "Signed out of iMessage on this account.");
+              }}
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </Group>
+      <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
+        Only your Apple Account email and phone number are saved, as your
+        iMessage identity on this Mac-and-chOS account — never an Apple
+        Account password, which is never asked for. Mac-and-chOS can't
+        sign into Apple directly:{" "}
+        {os.messagesBridge
+          ? "sending goes through the real Messages app on this Mac, already signed in to your Apple Account there."
+          : "in this space messages stay local and aren't sent to anyone; the standalone version on your Mac sends real iMessages through Messages there."}
+      </p>
+    </>
+  );
+}
+
 function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) => void }) {
   const queryClient = useQueryClient();
   const [nameDraft, setNameDraft] = useState(os.userName);
@@ -749,6 +899,40 @@ function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) =
           label="Account type"
           sub="Your own account on this Mac-and-chOS desktop — not signed in to Apple or Google"
         />
+        {os.isOwner && (
+          <Row
+            label="Gmail"
+            sub={(() => {
+              try {
+                const meta = JSON.parse(os.settings["gmail.meta.v1"] ?? "{}") as {
+                  connected?: boolean;
+                  email?: string;
+                };
+                return meta.connected
+                  ? `Connected${meta.email ? ` as ${meta.email}` : ""} — Mail shows your real inbox and sends through Gmail`
+                  : "Not connected yet — connect it and Mail becomes your real Gmail";
+              } catch {
+                return "Not connected yet — connect it and Mail becomes your real Gmail";
+              }
+            })()}
+          >
+            <a
+              className="mac-btn px-3 py-[4px] font-medium"
+              href="https://agent.meta.ai/connectors/connect/gmail"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Connect Gmail
+            </a>
+            <button
+              type="button"
+              className="mac-btn px-3 py-[4px] font-medium"
+              onClick={() => os.openApp("mail")}
+            >
+              Open Mail
+            </button>
+          </Row>
+        )}
         <Row label="Sign-In & Security" sub={os.hasPassword ? "Password is set" : "No password set"} onClick={() => goPane("users")} />
         <Row label="Users & Groups" onClick={() => goPane("users")} />
       </Group>

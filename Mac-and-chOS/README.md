@@ -28,9 +28,11 @@ account with its email prefilled — password still asked. A new
 device starts signed out. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, Control Center, Notification Center,
-Mission Control, Siri (a no-video voice call with Raven, Brian's Muse
-assistant — her speaking voice is changeable in the Muse app, from
-device voices and styles like Deep, Bright, and Calm), the Muse app
+Mission Control, Siri (a real no-video voice call with Raven, Brian's
+Muse assistant — it listens continuously, talks back, tap Raven to
+interrupt, keyboard only if you tap Type; her speaking voice is
+changeable in the Muse app, from device voices and styles like Deep,
+Bright, and Calm), the Muse app
 (chat with Raven; she interacts with the desktop's apps for real —
 "Play Taylor Swift" in Spotify, send mail/messages in Mail/Messages,
 set Clock timers and alarms, open apps, reminders, Dark Mode, lock —
@@ -72,6 +74,16 @@ GitHub repo ZIP may be missing it because that snapshot is text-only —
 the app still runs, with a gradient Golden Gate wallpaper in the
 GitHub copy. Account passwords are stored only as salted hashes in your browser,
 and session tokens only as hashes with an expiry.
+
+Note on Mail and Messages: in the Muse space, Mail on Brian's
+account is wired to his real Gmail (inbox/sent/drafts/trash sync and
+sending through Gmail once he connects it; other accounts never see
+it). This standalone copy has no Gmail access — Mail here sends
+through the real Mail app on your Mac instead. Messages opens with an
+iMessage sign-in (Apple Account email and phone number, never a
+password; change or sign out in System Settings > Messages) — in the
+space messages stay local, and standalone sending bridges to the real
+Messages app on your Mac, which is already signed in there.
 
 Note on Spotify: in the Muse space, Your Library shows Brian's real
 Spotify library synced read-only from his connected account. This

@@ -2,7 +2,8 @@
 // rest of the default-app set (apps4/apps5). App data persists as JSON in
 // desktop settings, so it survives reloads like everything else here.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
 Archive,
 CalendarDays,
@@ -11,8 +12,10 @@ Flag,
 Inbox,
 Mail as MailIcon,
 MessageCircle,
+Paperclip,
 PenSquare,
 Plus,
+RefreshCw,
 Reply,
 Search,
 Send,
@@ -20,9 +23,12 @@ Star,
 Trash2,
 UserPlus,
 } from "lucide-react";
-import { useAppCommand, type AppProps, type OS } from "./os";
+import { OWNER_EMAIL, useAppCommand, type AppProps, type OS } from "./os";
 import { ToolbarBtn } from "./apps1";
 import { api } from "./api";
+import { actionFields } from "./shims";
+
+const FIELDS = actionFields();
 
 // ---------- shared helpers ----------
 
@@ -219,25 +225,119 @@ interface MailMsg {
   date: string;
   read: boolean;
   starred: boolean;
+  // Gmail messages (Brian's real mailbox, owner account only).
+  source?: "local" | "gmail";
+  from?: string;
+  cc?: string;
+  snippet?: string;
+  attachments?: string[];
+  // Compose-only: replying to this Gmail message id, and the recipient
+  // the reply started with (editing To turns it into a new email).
+  replyToId?: string;
+  originalTo?: string;
 }
+
+const GMAIL_CONNECT_URL = "https://agent.meta.ai/connectors/connect/gmail";
+
+const emailOf = (header: string) => {
+  const m = header.match(/<([^>]+)>/);
+  return (m?.[1] ?? header).trim();
+};
+const nameOfHeader = (header: string) =>
+  header.replace(/<[^>]*>/, "").replace(/"/g, "").trim() || emailOf(header);
 
 export function MailApp({ os }: AppProps) {
   const [store, setStore] = useStored<{ messages: MailMsg[] }>(os, "app.mail.v1", {
     messages: [],
   });
+  // Local read/star marks for Gmail messages (reading here does not
+  // change anything in Gmail itself).
+  const [overlay, setOverlay] = useStored<{ read: string[]; starred: string[] }>(
+    os,
+    "app.mail.gmailOverlay.v1",
+    { read: [], starred: [] },
+  );
   const [box, setBox] = useState<MailMsg["box"]>("inbox");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [compose, setCompose] = useState<MailMsg | null>(null);
+  const [composeError, setComposeError] = useState("");
   const [sending, setSending] = useState(false);
   // True only in standalone mode on Brian's Mac, where the local server
-  // can send through the real Mail app. In the Muse space Mail is
-  // local-only and Send only saves to Sent here.
+  // can send through the real Mail app.
   const bridge = os.mailBridge;
+  // Brian's real Gmail, on his account only, in the Muse space. Other
+  // accounts keep a local mailbox and never see his Gmail.
+  const gmailEnabled = os.isOwner && !os.standalone;
+  const gmailQuery = useQuery({
+    queryKey: ["gmail-mail", os.accountEmail],
+    queryFn: () => api.getGmailMail({ token: os.sessionToken }),
+    enabled: gmailEnabled,
+    refetchInterval: (q) =>
+      q.state.data?.status.running || q.state.data?.sendStatus.running
+        ? 4000
+        : false,
+  });
+  const gmail = gmailQuery.data;
+  const gmailConnected = Boolean(gmail?.connected);
+  const gmailSyncing = Boolean(gmail?.status.running);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Raven: "send an email to…" opens a filled compose here (bridge
-  // mode, so the real send still needs the Send click), or lands in
-  // Sent in local mode and shows it.
+  const refreshGmail = async () => {
+    if (refreshing || gmailSyncing) return;
+    setRefreshing(true);
+    try {
+      await api.refreshGmailMail({ token: os.sessionToken });
+      await gmailQuery.refetch();
+    } catch {
+      os.notify("Mail", "Couldn't start the Gmail sync just now.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // Opening Mail syncs Gmail when the copy is stale: 15 minutes when
+  // connected, 10 minutes when not (so it picks up a fresh connection
+  // without hammering the connector on every open).
+  const autoSyncRef = useRef(false);
+  useEffect(() => {
+    if (!gmailEnabled || !gmail || autoSyncRef.current || gmailSyncing) return;
+    const syncedAt = gmail.syncedAt ? Date.parse(gmail.syncedAt) : 0;
+    const staleMs = gmailConnected ? 15 * 60 * 1000 : 10 * 60 * 1000;
+    if (!syncedAt || Date.now() - syncedAt > staleMs) {
+      autoSyncRef.current = true;
+      void refreshGmail();
+    }
+    // refreshGmail is stable enough for this one-shot check
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gmailEnabled, gmail, gmailConnected, gmailSyncing]);
+
+  // A Gmail send finishes in the background (Brian may approve a card);
+  // when its result lands, close the compose and pull the fresh Sent.
+  const sendStartedRef = useRef(0);
+  useEffect(() => {
+    const sendState = gmail?.sendState;
+    if (!sendState || !sendStartedRef.current) return;
+    if (Date.parse(sendState.at) < sendStartedRef.current) return;
+    if (sendState.state === "sent") {
+      sendStartedRef.current = 0;
+      setSending(false);
+      setCompose(null);
+      setBox("sent");
+      setSelectedId(null);
+      os.notify("Mail", `Sent to ${sendState.to} via Gmail.`);
+      void refreshGmail();
+    } else if (sendState.state === "failed") {
+      sendStartedRef.current = 0;
+      setSending(false);
+      os.notify("Mail", `Couldn't send: ${sendState.error || "unknown error"}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gmail?.sendState]);
+
+  // Raven: "send an email to…" opens a filled compose here so the real
+  // send (Gmail or the Mac bridge) still needs the Send click, or lands
+  // in Sent in local mode and shows it.
   useAppCommand(os, "mail", (cmd) => {
     if (cmd.action === "compose") {
       setCompose({
@@ -261,13 +361,38 @@ export function MailApp({ os }: AppProps) {
     }
   });
 
-  const messages = store.messages;
+  const gmailMessages: MailMsg[] = (gmailConnected ? (gmail?.messages ?? []) : []).map(
+    (m) => ({
+      id: `gmail:${m.id}`,
+      box: m.labels.includes("TRASH")
+        ? "trash"
+        : m.labels.includes("DRAFT")
+          ? "drafts"
+          : m.labels.includes("SENT")
+            ? "sent"
+            : "inbox",
+      to: m.to,
+      from: m.from,
+      cc: m.cc,
+      subject: m.subject,
+      body: m.body,
+      snippet: m.snippet,
+      attachments: m.attachments,
+      date: m.date,
+      read: !m.unread || overlay.read.includes(m.id),
+      starred: m.starred || overlay.starred.includes(m.id),
+      source: "gmail" as const,
+    }),
+  );
+  const messages = [...gmailMessages, ...store.messages];
   const inBox = messages
     .filter((m) => m.box === box)
     .filter(
       (m) =>
         !query ||
-        `${m.to} ${m.subject} ${m.body}`.toLowerCase().includes(query.toLowerCase()),
+        `${m.from ?? ""} ${m.to} ${m.subject} ${m.body}`
+          .toLowerCase()
+          .includes(query.toLowerCase()),
     )
     .sort((a, b) => b.date.localeCompare(a.date));
   const selected = messages.find((m) => m.id === selectedId) ?? inBox[0] ?? null;
@@ -277,6 +402,30 @@ export function MailApp({ os }: AppProps) {
     setStore((s) => ({
       messages: s.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)),
     }));
+
+  const markRead = (m: MailMsg) => {
+    if (m.read) return;
+    if (m.source === "gmail") {
+      const gid = m.id.slice("gmail:".length);
+      setOverlay((o) => ({ ...o, read: [...o.read, gid].slice(-500) }));
+    } else {
+      update(m.id, { read: true });
+    }
+  };
+
+  const toggleStar = (m: MailMsg) => {
+    if (m.source === "gmail") {
+      const gid = m.id.slice("gmail:".length);
+      setOverlay((o) => ({
+        ...o,
+        starred: o.starred.includes(gid)
+          ? o.starred.filter((x) => x !== gid)
+          : [...o.starred, gid].slice(-500),
+      }));
+    } else {
+      update(m.id, { starred: !m.starred });
+    }
+  };
 
   const saveCompose = (target: "drafts" | "sent", quiet = false) => {
     if (!compose) return;
@@ -321,12 +470,55 @@ export function MailApp({ os }: AppProps) {
     }
   };
 
+  // Gmail mode: one real email per explicit Send click, sent through
+  // Brian's connected Gmail. An approval card may ask him to confirm;
+  // the result lands via the send-state poll above.
+  const sendViaGmail = async () => {
+    if (!compose || sending) return;
+    if (!compose.to.trim() || !compose.to.includes("@")) {
+      setComposeError("Add a recipient email address before sending.");
+      return;
+    }
+    setComposeError("");
+    setSending(true);
+    sendStartedRef.current = Date.now();
+    try {
+      await api.sendGmailMail({
+        token: os.sessionToken,
+        to: compose.to.trim(),
+        subject: compose.subject,
+        body: compose.body,
+        replyToId:
+          compose.replyToId && compose.to.trim() === compose.originalTo
+            ? compose.replyToId
+            : "",
+      });
+      await gmailQuery.refetch();
+      os.notify(
+        "Mail",
+        "Sending via Gmail — if Muse asks you to approve, approve to send.",
+      );
+    } catch (e) {
+      sendStartedRef.current = 0;
+      setSending(false);
+      os.notify(
+        "Mail",
+        e instanceof Error ? e.message : "Couldn't start the Gmail send.",
+      );
+    }
+  };
+
   const boxes: Array<{ id: MailMsg["box"]; label: string; icon: ReactNode }> = [
     { id: "inbox", label: "Inbox", icon: <Inbox size={16} strokeWidth={1.9} /> },
     { id: "drafts", label: "Drafts", icon: <PenSquare size={16} strokeWidth={1.9} /> },
     { id: "sent", label: "Sent", icon: <Send size={16} strokeWidth={1.9} /> },
     { id: "trash", label: "Trash", icon: <Trash2 size={16} strokeWidth={1.9} /> },
   ];
+
+  const listName = (m: MailMsg) =>
+    m.box === "inbox" || m.box === "trash"
+      ? nameOfHeader(m.from || m.to || "(No sender)")
+      : m.to || "(No recipient)";
 
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]">
@@ -346,17 +538,72 @@ export function MailApp({ os }: AppProps) {
             badge={b.id === "inbox" ? unread : undefined}
           />
         ))}
-        <SidebarLabel>On My Mac</SidebarLabel>
-        <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
-          {os.userName}
-          <br />
-          {os.accountEmail}
-        </p>
-        <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
-          {bridge
-            ? "Connected to Mail on this Mac — Send delivers through the real Mail app."
-            : "Local only — this mailbox lives in Mac-and-chOS and Send only saves here. Use “Send with Mail app” in a message to send for real from your device."}
-        </p>
+        {gmailEnabled ? (
+          <>
+            <SidebarLabel>Gmail</SidebarLabel>
+            {gmailConnected ? (
+              <>
+                <p className="break-all px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+                  {gmail?.email || os.accountEmail}
+                  <br />
+                  {gmailSyncing
+                    ? "Syncing…"
+                    : gmail?.syncedAt
+                      ? `Updated ${fmtWhen(gmail.syncedAt)}`
+                      : "Connected"}
+                </p>
+                <button
+                  type="button"
+                  className="mac-btn mx-2 mt-2 flex items-center justify-center gap-1.5 px-2 py-[4px] font-medium disabled:opacity-50"
+                  disabled={refreshing || gmailSyncing}
+                  onClick={() => void refreshGmail()}
+                >
+                  <RefreshCw size={13} strokeWidth={2} />
+                  {gmailSyncing ? "Syncing…" : "Refresh"}
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+                  {gmailSyncing
+                    ? "Checking your Gmail connection…"
+                    : "Your real Gmail isn't connected yet, so this mailbox is local only."}
+                </p>
+                <a
+                  className="mac-btn mac-btn-primary mx-2 mt-2 block px-2 py-[4px] text-center font-semibold"
+                  href={GMAIL_CONNECT_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Connect Gmail
+                </a>
+                <button
+                  type="button"
+                  className="mac-btn mx-2 mt-1.5 flex items-center justify-center gap-1.5 px-2 py-[4px] font-medium disabled:opacity-50"
+                  disabled={refreshing || gmailSyncing}
+                  onClick={() => void refreshGmail()}
+                >
+                  <RefreshCw size={13} strokeWidth={2} />
+                  I've connected — refresh
+                </button>
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <SidebarLabel>On My Mac</SidebarLabel>
+            <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+              {os.userName}
+              <br />
+              {os.accountEmail}
+            </p>
+            <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+              {bridge
+                ? "Connected to Mail on this Mac — Send delivers through the real Mail app."
+                : "Local only — this mailbox lives in Mac-and-chOS and Send only saves here. Use “Send with Mail app” in a message to send for real from your device."}
+            </p>
+          </>
+        )}
       </aside>
 
       <div className="flex w-[280px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-[40%]">
@@ -378,6 +625,18 @@ export function MailApp({ os }: AppProps) {
           >
             <PenSquare size={16} strokeWidth={1.9} />
           </ToolbarBtn>
+          {gmailEnabled && (
+            <ToolbarBtn
+              label="Refresh Gmail"
+              onClick={() => void refreshGmail()}
+            >
+              <RefreshCw
+                size={15}
+                strokeWidth={1.9}
+                className={gmailSyncing ? "animate-spin" : ""}
+              />
+            </ToolbarBtn>
+          )}
           <span className="flex-1 truncate px-1 font-semibold capitalize">{box}</span>
           <span className="text-[11px] text-[var(--win-dim)]">
             {inBox.length} message{inBox.length === 1 ? "" : "s"}
@@ -389,9 +648,15 @@ export function MailApp({ os }: AppProps) {
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {inBox.length === 0 && (
             <p className="px-2 py-6 text-center text-[var(--win-dim)]">
-              {box === "inbox"
-                ? "No mail here yet. Compose a message to get started."
-                : `No messages in ${box}.`}
+              {gmailEnabled && !gmailConnected && !gmailSyncing
+                ? "Connect Gmail on the left to see your real inbox here."
+                : gmailSyncing && gmailMessages.length === 0
+                  ? "Syncing your Gmail…"
+                  : box === "inbox"
+                    ? gmailConnected
+                      ? "No mail in your Gmail inbox."
+                      : "No mail here yet. Compose a message to get started."
+                    : `No messages in ${box}.`}
             </p>
           )}
           {inBox.map((m) => (
@@ -401,7 +666,7 @@ export function MailApp({ os }: AppProps) {
               onClick={() => {
                 setSelectedId(m.id);
                 setCompose(null);
-                if (!m.read) update(m.id, { read: true });
+                markRead(m);
               }}
               className={`mb-0.5 w-full rounded-[9px] px-3 py-2.5 text-left ${
                 selected?.id === m.id && !compose
@@ -414,15 +679,18 @@ export function MailApp({ os }: AppProps) {
                   <span className="h-2 w-2 shrink-0 translate-y-[-1px] rounded-full bg-[#0a84ff]" aria-label="Unread" />
                 )}
                 <span className="min-w-0 flex-1 truncate font-semibold">
-                  {m.to || "(No recipient)"}
+                  {listName(m)}
                 </span>
+                {m.attachments && m.attachments.length > 0 && (
+                  <Paperclip size={12} strokeWidth={2} className="shrink-0 opacity-65" aria-label="Has attachments" />
+                )}
                 <span className="shrink-0 text-[11px] opacity-65">{fmtWhen(m.date)}</span>
               </span>
               <span className="block truncate font-medium">
                 {m.subject || "(No subject)"}
               </span>
               <span className="block truncate text-[12px] opacity-65">
-                {m.body.split("\n")[0] || "No preview"}
+                {m.snippet || m.body.split("\n")[0] || "No preview"}
               </span>
             </button>
           ))}
@@ -437,22 +705,42 @@ export function MailApp({ os }: AppProps) {
               <button type="button" className="mac-btn px-3 py-[4px] font-medium" onClick={() => saveCompose("drafts")}>
                 Save Draft
               </button>
-              <a
-                className="mac-btn px-3 py-[4px] font-medium"
-                href={`mailto:${encodeURIComponent(compose.to)}?subject=${encodeURIComponent(compose.subject)}&body=${encodeURIComponent(compose.body)}`}
-              >
-                Send with Mail app
-              </a>
+              {!gmailConnected && (
+                <a
+                  className="mac-btn px-3 py-[4px] font-medium"
+                  href={`mailto:${encodeURIComponent(compose.to)}?subject=${encodeURIComponent(compose.subject)}&body=${encodeURIComponent(compose.body)}`}
+                >
+                  Send with Mail app
+                </a>
+              )}
               <button
                 type="button"
-                aria-label={bridge ? "Send email via Mail on this Mac" : "Save to Sent in Mac-and-chOS"}
+                aria-label={
+                  gmailConnected
+                    ? "Send email via Gmail"
+                    : bridge
+                      ? "Send email via Mail on this Mac"
+                      : "Save to Sent in Mac-and-chOS"
+                }
                 className="mac-btn mac-btn-primary px-3.5 py-[4px] font-semibold disabled:opacity-50"
                 disabled={sending}
-                onClick={() => (bridge ? void sendViaBridge() : saveCompose("sent"))}
+                onClick={() =>
+                  gmailConnected
+                    ? void sendViaGmail()
+                    : bridge
+                      ? void sendViaBridge()
+                      : saveCompose("sent")
+                }
               >
                 {sending ? "Sending…" : "Send"}
               </button>
             </div>
+            {gmailConnected && (
+              <p className="px-4 pt-2 text-[11.5px] text-[var(--win-dim)]">
+                From {gmail?.email || os.accountEmail} via Gmail
+                {sending ? " — approve the card if Muse asks." : ""}
+              </p>
+            )}
             <div className="flex flex-col gap-0 px-4 pt-2">
               {(
                 [
@@ -463,6 +751,9 @@ export function MailApp({ os }: AppProps) {
                 <label key={field} className="flex items-center gap-2 border-b border-[var(--win-border)] py-2">
                   <span className="w-16 shrink-0 text-[var(--win-dim)]">{label}:</span>
                   <input
+                    {...(field === "to"
+                      ? FIELDS.sendGmailMail.to
+                      : FIELDS.sendGmailMail.subject)}
                     aria-label={label}
                     value={compose[field]}
                     placeholder={ph}
@@ -472,7 +763,13 @@ export function MailApp({ os }: AppProps) {
                 </label>
               ))}
             </div>
+            {composeError && (
+              <p role="alert" className="px-4 pt-2 text-[12px] font-medium text-[#ff453a]">
+                {composeError}
+              </p>
+            )}
             <textarea
+              {...FIELDS.sendGmailMail.body}
               aria-label="Message body"
               value={compose.body}
               onChange={(e) => setCompose({ ...compose, body: e.target.value })}
@@ -485,43 +782,54 @@ export function MailApp({ os }: AppProps) {
             <div className="mac-toolbar flex items-center gap-1 px-2 py-[5px]">
               <ToolbarBtn
                 label="Reply"
-                onClick={() =>
+                onClick={() => {
+                  const replyTo =
+                    selected.box === "inbox" || selected.box === "trash"
+                      ? emailOf(selected.from || selected.to)
+                      : selected.to;
                   setCompose({
                     id: uid(),
                     box: "drafts",
-                    to: selected.to,
+                    to: replyTo,
                     subject: selected.subject.startsWith("Re:")
                       ? selected.subject
                       : `Re: ${selected.subject}`,
-                    body: `\n\n— On ${new Date(selected.date).toLocaleString()}, ${selected.to} wrote:\n${selected.body.split("\n").map((l) => `> ${l}`).join("\n")}`,
+                    body: `\n\n— On ${new Date(selected.date).toLocaleString()}, ${nameOfHeader(selected.from || selected.to)} wrote:\n${selected.body.split("\n").map((l) => `> ${l}`).join("\n")}`,
                     date: new Date().toISOString(),
                     read: true,
                     starred: false,
-                  })
-                }
+                    replyToId:
+                      selected.source === "gmail"
+                        ? selected.id.slice("gmail:".length)
+                        : undefined,
+                    originalTo: replyTo,
+                  });
+                }}
               >
                 <Reply size={16} strokeWidth={1.9} />
               </ToolbarBtn>
               <ToolbarBtn
                 label={selected.starred ? "Unstar" : "Star"}
-                onClick={() => update(selected.id, { starred: !selected.starred })}
+                onClick={() => toggleStar(selected)}
               >
                 <Star size={16} strokeWidth={1.9} fill={selected.starred ? "#ff9f0a" : "none"} className={selected.starred ? "text-[#ff9f0a]" : ""} />
               </ToolbarBtn>
-              <ToolbarBtn
-                label={selected.box === "trash" ? "Delete permanently" : "Move to Trash"}
-                onClick={() => {
-                  if (selected.box === "trash") {
-                    setStore((s) => ({ messages: s.messages.filter((m) => m.id !== selected.id) }));
-                    setSelectedId(null);
-                  } else {
-                    update(selected.id, { box: "trash" });
-                  }
-                }}
-              >
-                <Trash2 size={16} strokeWidth={1.9} />
-              </ToolbarBtn>
-              {selected.box === "drafts" && (
+              {selected.source !== "gmail" && (
+                <ToolbarBtn
+                  label={selected.box === "trash" ? "Delete permanently" : "Move to Trash"}
+                  onClick={() => {
+                    if (selected.box === "trash") {
+                      setStore((s) => ({ messages: s.messages.filter((m) => m.id !== selected.id) }));
+                      setSelectedId(null);
+                    } else {
+                      update(selected.id, { box: "trash" });
+                    }
+                  }}
+                >
+                  <Trash2 size={16} strokeWidth={1.9} />
+                </ToolbarBtn>
+              )}
+              {selected.box === "drafts" && selected.source !== "gmail" && (
                 <button
                   type="button"
                   className="mac-btn ml-1 px-3 py-[4px] font-medium"
@@ -536,10 +844,16 @@ export function MailApp({ os }: AppProps) {
                 {selected.subject || "(No subject)"}
               </h2>
               <div className="mb-4 mt-3 flex items-center gap-2.5 border-b border-[var(--win-border)] pb-3">
-                <Avatar name={selected.to || "?"} size={38} />
+                <Avatar name={listName(selected)} size={38} />
                 <div className="min-w-0">
-                  <p className="truncate font-semibold">{selected.to || "(No recipient)"}</p>
-                  <p className="text-[12px] text-[var(--win-dim)]">
+                  <p className="truncate font-semibold">
+                    {selected.from
+                      ? nameOfHeader(selected.from)
+                      : selected.to || "(No recipient)"}
+                  </p>
+                  <p className="truncate text-[12px] text-[var(--win-dim)]">
+                    {selected.from && `From ${emailOf(selected.from)} · `}
+                    {selected.to && `To ${selected.to} · `}
                     {new Date(selected.date).toLocaleString("en-US", {
                       weekday: "short", month: "short", day: "numeric",
                       hour: "numeric", minute: "2-digit",
@@ -548,15 +862,51 @@ export function MailApp({ os }: AppProps) {
                 </div>
               </div>
               <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
-                {selected.body || "(No message body)"}
+                {selected.body || selected.snippet || "(No message body)"}
               </p>
+              {selected.attachments && selected.attachments.length > 0 && (
+                <div className="mt-5 border-t border-[var(--win-border)] pt-3">
+                  <p className="mb-1.5 text-[12px] font-semibold text-[var(--win-dim)]">
+                    Attachments
+                  </p>
+                  {selected.attachments.map((name) => (
+                    <p key={name} className="flex items-center gap-1.5 py-0.5 text-[13px]">
+                      <Paperclip size={13} strokeWidth={2} className="text-[var(--win-dim)]" />
+                      <span className="truncate">{name}</span>
+                    </p>
+                  ))}
+                  <p className="pt-1 text-[11.5px] text-[var(--win-dim)]">
+                    Attachment files stay in Gmail — open Gmail to download them.
+                  </p>
+                </div>
+              )}
             </div>
           </>
         ) : (
           <EmptyState
             icon={<MailIcon size={52} strokeWidth={1.2} />}
-            title="No message selected"
-            body="Pick a message on the left, or compose a new one."
+            title={
+              gmailEnabled && !gmailConnected
+                ? "Connect your Gmail"
+                : "No message selected"
+            }
+            body={
+              gmailEnabled && !gmailConnected
+                ? "Connect Gmail and your real inbox, sent mail, drafts, and trash show up here — and Send delivers through Gmail."
+                : "Pick a message on the left, or compose a new one."
+            }
+            action={
+              gmailEnabled && !gmailConnected ? (
+                <a
+                  className="mac-btn mac-btn-primary px-4 py-[5px] font-semibold"
+                  href={GMAIL_CONNECT_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Connect Gmail
+                </a>
+              ) : undefined
+            }
           />
         )}
       </div>
@@ -581,10 +931,32 @@ interface Thread {
   }>;
 }
 
+// The iMessage identity for this Mac-and-chOS account: the Apple
+// Account email and phone number the person entered at sign-in. That
+// is all that is stored — never an Apple Account password, which is
+// never asked for. Mac-and-chOS cannot sign into Apple directly; the
+// identity labels who messages are from, and in standalone mode the
+// real Messages app on the Mac (already signed in there) does the
+// sending. Settings > Messages shows / changes / signs out of it.
+export interface IMessageIdentity {
+  appleEmail: string;
+  phone: string;
+  signedInAt: string;
+}
+export const IMESSAGE_IDENTITY_KEY = "app.messages.identity.v1";
+
 export function MessagesApp({ os }: AppProps) {
   const [store, setStore] = useStored<{ threads: Thread[] }>(os, "app.messages.v1", {
     threads: [],
   });
+  const [identity, setIdentity] = useStored<IMessageIdentity | null>(
+    os,
+    IMESSAGE_IDENTITY_KEY,
+    null,
+  );
+  const [appleEmail, setAppleEmail] = useState(os.isOwner ? OWNER_EMAIL : "");
+  const [phone, setPhone] = useState("");
+  const [signInError, setSignInError] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [newName, setNewName] = useState("");
@@ -685,17 +1057,118 @@ export function MessagesApp({ os }: AppProps) {
     }
   };
 
+  // First open on this account: iMessage sign-in, like a real Mac.
+  // Email + phone number only — no password field, ever.
+  if (!identity) {
+    const signIn = () => {
+      const email = appleEmail.trim();
+      const number = phone.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setSignInError("Enter your Apple Account email address.");
+        return;
+      }
+      if (number.replace(/\D/g, "").length < 7) {
+        setSignInError("Enter your phone number.");
+        return;
+      }
+      setSignInError("");
+      setIdentity({
+        appleEmail: email,
+        phone: number,
+        signedInAt: new Date().toISOString(),
+      });
+      os.notify("Messages", `Signed in to iMessage as ${number}.`);
+    };
+    return (
+      <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8 text-[13px] text-[var(--win-text)]">
+        <form
+          className="w-full max-w-[340px] text-center"
+          onSubmit={(e) => {
+            e.preventDefault();
+            signIn();
+          }}
+        >
+          <span className="mx-auto mb-4 flex h-[72px] w-[72px] items-center justify-center rounded-[18px] bg-gradient-to-b from-[#5be584] to-[#12b76a] text-white shadow-lg">
+            <MessageCircle size={40} strokeWidth={1.8} fill="currentColor" />
+          </span>
+          <h2 className="text-[22px] font-bold">iMessage</h2>
+          <p className="mt-1.5 leading-relaxed text-[var(--win-dim)]">
+            Sign in with your Apple Account email and phone number so
+            people can reach you at both.
+          </p>
+          <div className="mt-5 flex flex-col gap-2.5 text-left">
+            <label className="block">
+              <span className="mb-1 block px-1 font-medium">Apple Account</span>
+              <input
+                aria-label="Apple Account email"
+                type="email"
+                autoComplete="email"
+                value={appleEmail}
+                onChange={(e) => setAppleEmail(e.target.value)}
+                placeholder="name@icloud.com"
+                className="mac-searchfield h-[34px] w-full px-3 text-[14px] placeholder:text-[var(--win-dim)]"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block px-1 font-medium">Phone number</span>
+              <input
+                aria-label="Phone number"
+                type="tel"
+                autoComplete="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="(907) 555-0123"
+                className="mac-searchfield h-[34px] w-full px-3 text-[14px] placeholder:text-[var(--win-dim)]"
+              />
+            </label>
+          </div>
+          {signInError && (
+            <p role="alert" className="mt-3 text-left text-[12px] font-medium text-[#ff453a]">
+              {signInError}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="mac-btn mac-btn-primary mt-5 h-[34px] w-full text-[14px] font-semibold"
+          >
+            Sign In
+          </button>
+          <p className="mt-4 text-left text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+            No password needed — and never enter your Apple Account
+            password here. Mac-and-chOS can't sign into Apple directly,
+            so this only saves your email and phone number as your
+            iMessage identity on this account.{" "}
+            {bridge
+              ? "Sending goes through the real Messages app on this Mac, which is already signed in to your Apple Account there."
+              : "In this space messages stay local to Mac-and-chOS and aren't sent to anyone; the standalone version on your Mac sends real iMessages through Messages there, already signed in to your Apple Account."}
+          </p>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]">
       <div className="flex w-[272px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-[46%]">
-        <p
-          role="status"
-          className="border-b border-[var(--win-border)] px-3 py-2 text-[11.5px] leading-snug text-[var(--win-dim)]"
-        >
-          {bridge
-            ? `Connected to Messages on this Mac as ${os.userName} — sending only. Replies stay in the real Messages app.`
-            : `Local only — messages stay in Mac-and-chOS and are not sent to anyone. Signed in to Mac-and-chOS as ${os.userName} (${os.accountEmail}). Real iMessage needs the standalone version on your Mac.`}
-        </p>
+        <div className="border-b border-[var(--win-border)] px-3 py-2">
+          <p role="status" className="text-[11.5px] leading-snug text-[var(--win-dim)]">
+            {bridge
+              ? `Connected to Messages on this Mac — sending as ${identity.phone} (${identity.appleEmail}). Replies stay in the real Messages app.`
+              : `Signed in to iMessage as ${identity.phone} · ${identity.appleEmail}. Local only — messages stay in Mac-and-chOS and are not sent to anyone. Real iMessage needs the standalone version on your Mac.`}
+          </p>
+          <button
+            type="button"
+            aria-label="Sign out of iMessage"
+            className="mt-1 text-[11.5px] font-medium text-[var(--accent)] hover:underline"
+            onClick={() => {
+              setIdentity(null);
+              setAppleEmail(os.isOwner ? OWNER_EMAIL : "");
+              setPhone("");
+            }}
+          >
+            Sign Out
+          </button>
+        </div>
         <div className="mac-toolbar px-2.5 py-2">
           <SearchBox label="Search conversations" value={query} onChange={setQuery} />
         </div>
@@ -769,8 +1242,8 @@ export function MessagesApp({ os }: AppProps) {
                 <p className="truncate font-semibold leading-tight">{active.name}</p>
                 <p className="text-[11px] text-[var(--win-dim)]">
                   {bridge
-                    ? "iMessage via Messages on this Mac"
-                    : "Local only · not sent to anyone"}
+                    ? `iMessage from ${identity.phone} via Messages on this Mac`
+                    : `From ${identity.phone} · local only, not sent`}
                 </p>
               </div>
               <ToolbarBtn
@@ -849,8 +1322,8 @@ export function MessagesApp({ os }: AppProps) {
             title="No conversation selected"
             body={
               bridge
-                ? "Connected to Messages on this Mac. Start a conversation with a phone number or email, then use the Send button — replies stay in the real Messages app."
-                : "Conversations here are local to Mac-and-chOS — they are not sent to anyone. A browser space can't reach your Apple ID; real iMessage sending works in the standalone version on your Mac."
+                ? `Signed in as ${identity.phone} (${identity.appleEmail}). Start a conversation with a phone number or email, then use the Send button — it goes through Messages on this Mac, and replies stay there.`
+                : `Signed in as ${identity.phone} (${identity.appleEmail}). Conversations here are local to Mac-and-chOS — they are not sent to anyone. Mac-and-chOS can't sign into Apple directly; real iMessage sending works in the standalone version on your Mac.`
             }
           />
         )}
