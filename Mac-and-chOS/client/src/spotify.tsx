@@ -561,9 +561,16 @@ export function SpotifyApp({ os }: AppProps) {
   // The 30-second preview audio element is only a fallback.
   const [videoId, setVideoId] = useState<string | null>(null);
   const [fullTrack, setFullTrack] = useState(false);
+  // The full-song player iframe stays mounted across tracks: loading a
+  // new song into the already-running player (loadVideoById) starts far
+  // faster than tearing the iframe down and rebuilding it per track.
+  // ytMount is only the iframe's initial src / a forced remount.
+  const [ytMount, setYtMount] = useState<{ videoId: string; nonce: number } | null>(null);
   const ytRef = useRef<HTMLIFrameElement | null>(null);
   const ytFreshRef = useRef(false);
   const ytEndedRef = useRef(false);
+  const ytReadyRef = useRef(false);
+  const ytHeardRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stateRef = useRef({ queue, queueIndex, shuffle, repeat });
   stateRef.current = { queue, queueIndex, shuffle, repeat };
@@ -642,9 +649,35 @@ export function SpotifyApp({ os }: AppProps) {
   useEffect(() => {
     if (view.kind !== "realItem") return;
     const item = view.item;
-    if (item.category !== "playlist" && item.category !== "album") return;
+    if (
+      item.category !== "playlist" &&
+      item.category !== "album" &&
+      item.category !== "artist"
+    )
+      return;
     let live = true;
     setCollectionTracks({ uri: item.uri, tracks: null });
+    if (item.category === "artist") {
+      // Top songs for the artist, so the page leads with full songs
+      // instead of Spotify's preview-only embed player.
+      searchSongs(item.title, 30)
+        .then((songs) => {
+          if (!live) return;
+          const mine = songs.filter(
+            (t) => t.artist.toLowerCase() === item.title.toLowerCase(),
+          );
+          setCollectionTracks({
+            uri: item.uri,
+            tracks: (mine.length ? mine : songs).slice(0, 20),
+          });
+        })
+        .catch(() => {
+          if (live) setCollectionTracks({ uri: item.uri, tracks: [] });
+        });
+      return () => {
+        live = false;
+      };
+    }
     api
       .getCollectionTracks({
         type: item.category,
@@ -679,6 +712,12 @@ export function SpotifyApp({ os }: AppProps) {
 
   const openRealItem = (item: RealItem) => {
     audioRef.current?.pause();
+    // The full-song player stays mounted across tracks now, so hiding
+    // it is not enough — pause it explicitly.
+    ytRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: "command", func: "pauseVideo", args: [] }),
+      "*",
+    );
     setVideoId(null);
     setPlaying(false);
     setEmbed(null);
@@ -688,18 +727,36 @@ export function SpotifyApp({ os }: AppProps) {
     try {
       let tracks: Track[] = [];
       if (
-        (item.category === "playlist" || item.category === "album") &&
         collectionTracks?.uri === item.uri &&
         collectionTracks.tracks?.length
       ) {
         tracks = collectionTracks.tracks;
-      } else if (item.category === "album") {
-        const albums = await searchAlbums(`${item.subtitle} ${item.title}`, 6);
-        const match =
-          albums.find(
-            (a) => a.artist.toLowerCase() === item.subtitle.toLowerCase(),
-          ) ?? albums[0];
-        if (match) tracks = await albumTracks(match.id);
+      } else if (item.category === "playlist" || item.category === "album") {
+        const res = await api.getCollectionTracks({
+          type: item.category,
+          id: realId(item),
+        });
+        tracks = res.tracks.map((t) => ({
+          id: -[...t.spotifyId].reduce(
+            (acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 100000000,
+            11,
+          ),
+          title: t.title,
+          artist: t.artist,
+          album: item.category === "album" ? item.title : "",
+          art: item.artUrl,
+          preview: "",
+          durMs: t.durationMs,
+          spotifyId: t.spotifyId,
+        }));
+        if (tracks.length === 0 && item.category === "album") {
+          const albums = await searchAlbums(`${item.subtitle} ${item.title}`, 6);
+          const match =
+            albums.find(
+              (a) => a.artist.toLowerCase() === item.subtitle.toLowerCase(),
+            ) ?? albums[0];
+          if (match) tracks = await albumTracks(match.id);
+        }
       } else if (item.category === "artist") {
         const songs = await searchSongs(item.title, 30);
         const mine = songs.filter(
@@ -781,7 +838,69 @@ export function SpotifyApp({ os }: AppProps) {
   // fallback when no full version can be found.
   const [buffering, setBuffering] = useState(false);
   const playSeqRef = useRef(0);
-  const fullTrackCacheRef = useRef(new Map<string, string | null>());
+  // Full-song matches are remembered across sessions (localStorage) and
+  // on the server, so a song that has played before starts with no
+  // search at all. Upcoming queue songs and songs under the pointer are
+  // resolved ahead of time (prefetch), so Next/skip/tap rarely waits.
+  const fullTrackCacheRef = useRef<Map<string, string | null> | null>(null);
+  if (fullTrackCacheRef.current === null) {
+    const map = new Map<string, string | null>();
+    try {
+      const raw = window.localStorage.getItem("macos-vm:full-track-cache:v1");
+      const pairs = raw ? (JSON.parse(raw) as [string, string][]) : [];
+      for (const [k, v] of pairs) if (k && v) map.set(k, v);
+    } catch {
+      /* storage unavailable; session cache still works */
+    }
+    fullTrackCacheRef.current = map;
+  }
+  const fullTrackInflightRef = useRef(new Map<string, Promise<string | null>>());
+  const trackCacheKey = (t: Track) => `${t.artist}|${t.title}|${t.durMs}`;
+  const resolveFullTrack = useCallback((track: Track): Promise<string | null> => {
+    const cache = fullTrackCacheRef.current!;
+    const key = trackCacheKey(track);
+    const cached = cache.get(key);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const inflight = fullTrackInflightRef.current.get(key);
+    if (inflight) return inflight;
+    const promise = api
+      .findFullTrack({ title: track.title, artist: track.artist, durationMs: track.durMs })
+      .then((res) => {
+        const matched = res.ok ? res.videoId : null;
+        cache.set(key, matched);
+        if (matched) {
+          try {
+            const pairs = [...cache.entries()].filter(
+              (entry): entry is [string, string] => entry[1] !== null,
+            );
+            window.localStorage.setItem(
+              "macos-vm:full-track-cache:v1",
+              JSON.stringify(pairs.slice(-400)),
+            );
+          } catch {
+            /* ignore */
+          }
+        }
+        return matched;
+      })
+      .catch(() => null)
+      .finally(() => fullTrackInflightRef.current.delete(key));
+    fullTrackInflightRef.current.set(key, promise);
+    return promise;
+  }, []);
+  const prefetchTrack = useCallback(
+    (track: Track | undefined) => {
+      if (track) void resolveFullTrack(track);
+    },
+    [resolveFullTrack],
+  );
+  const prefetchUpcoming = useCallback(
+    (tracks: Track[], index: number) => {
+      prefetchTrack(tracks[index + 1]);
+      prefetchTrack(tracks[index + 2]);
+    },
+    [prefetchTrack],
+  );
 
   const ytCommand = useCallback((func: string, args: unknown[] = []) => {
     ytRef.current?.contentWindow?.postMessage(
@@ -825,13 +944,20 @@ export function SpotifyApp({ os }: AppProps) {
       } catch {
         return;
       }
-      if (!data || data.event !== "infoDelivery" || !data.info) return;
+      if (!data) return;
+      if (data.event === "onReady") {
+        ytReadyRef.current = true;
+        return;
+      }
+      if (data.event !== "infoDelivery" || !data.info) return;
+      ytReadyRef.current = true;
       const info = data.info;
       const currentTime = Number(info.currentTime ?? NaN);
       const dur = Number(info.duration ?? NaN);
       const playerState = Number(info.playerState ?? NaN);
       if (Number.isFinite(dur) && dur > 0) setDuration(dur);
       if (Number.isFinite(currentTime)) setProgress(currentTime);
+      if (playerState === 1 || playerState === 3) ytHeardRef.current = true;
       if (playerState === 1) {
         setPlaying(true);
         setBuffering(false);
@@ -871,9 +997,12 @@ export function SpotifyApp({ os }: AppProps) {
         JSON.stringify({ event: "listening", id: 1, channel: "widget" }),
         "*",
       );
-      if (tries === 2) ytCommand("playVideo");
-      if (tries >= 12) window.clearInterval(timer);
-    }, 450);
+      // Nudge autoplay quickly, but only until the player answers —
+      // never fight a pause the user just pressed.
+      if ((tries === 2 || tries === 5) && !ytHeardRef.current)
+        ytCommand("playVideo");
+      if (tries >= 15) window.clearInterval(timer);
+    }, 200);
     return () => window.clearInterval(timer);
   }, [videoId, ytCommand]);
 
@@ -908,6 +1037,7 @@ export function SpotifyApp({ os }: AppProps) {
       const seq = ++playSeqRef.current;
       const audio = getAudio();
       audio.pause();
+      ytCommand("pauseVideo"); // the player stays mounted; stop the old song
       setQueue(tracks);
       setQueueIndex(index);
       setProgress(0);
@@ -919,27 +1049,31 @@ export function SpotifyApp({ os }: AppProps) {
       setBuffering(true);
       ytFreshRef.current = true;
       ytEndedRef.current = false;
+      ytHeardRef.current = false;
 
-      // Full song first.
-      const cacheKey = `${track.artist}|${track.title}|${track.durMs}`;
-      let matched = fullTrackCacheRef.current.get(cacheKey);
-      if (matched === undefined) {
-        try {
-          const res = await api.findFullTrack({
-            title: track.title,
-            artist: track.artist,
-            durationMs: track.durMs,
-          });
-          matched = res.ok ? res.videoId : null;
-        } catch {
-          matched = null;
-        }
-        fullTrackCacheRef.current.set(cacheKey, matched);
-      }
+      // Full song first — usually already resolved by the cache or by
+      // prefetching while the previous song played / the pointer hovered.
+      const matched = await resolveFullTrack(track);
       if (playSeqRef.current !== seq) return; // superseded by a newer tap
       if (matched) {
         setFullTrack(true);
         setVideoId(matched);
+        if (ytMount && ytReadyRef.current && ytRef.current) {
+          // Fast path: load into the running player instead of
+          // rebuilding the iframe from scratch.
+          ytCommand("loadVideoById", [matched, 0]);
+          ytCommand("setVolume", [muted ? 0 : volume]);
+          // Watchdog: if the running player never answers, rebuild it.
+          window.setTimeout(() => {
+            if (playSeqRef.current === seq && !ytHeardRef.current) {
+              ytReadyRef.current = false;
+              setYtMount({ videoId: matched, nonce: Date.now() });
+            }
+          }, 3500);
+        } else {
+          setYtMount({ videoId: matched, nonce: Date.now() });
+        }
+        prefetchUpcoming(tracks, index);
         const nextRecent = [track, ...recent.filter((r) => r.id !== track.id)].slice(0, 20);
         save("spotifyRecent", nextRecent);
         return;
@@ -950,6 +1084,10 @@ export function SpotifyApp({ os }: AppProps) {
         try {
           const url = await mediaBlobUrl(track.preview);
           if (playSeqRef.current !== seq) return;
+          os.notify(
+            "Spotify",
+            `Couldn't find the full version of “${track.title}” — playing a 30-second preview that starts mid-song.`,
+          );
           if (audio.src !== url) audio.src = url;
           else audio.load(); // same clip again: reload so it starts over
           audio.volume = muted ? 0 : volume / 100;
@@ -965,6 +1103,7 @@ export function SpotifyApp({ os }: AppProps) {
             audio.currentTime = 0;
             setProgress(0);
           }
+          prefetchUpcoming(tracks, index);
           const nextRecent = [track, ...recent.filter((r) => r.id !== track.id)].slice(0, 20);
           save("spotifyRecent", nextRecent);
           return;
@@ -991,7 +1130,7 @@ export function SpotifyApp({ os }: AppProps) {
     },
     // recent/save/volume/muted/os read at call time; queue state via ref
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getAudio, recent, volume, muted],
+    [getAudio, recent, volume, muted, ytCommand, ytMount, resolveFullTrack, prefetchUpcoming],
   );
   const playTrackAtRef = useRef(playTrackAt);
   playTrackAtRef.current = playTrackAt;
@@ -1005,6 +1144,27 @@ export function SpotifyApp({ os }: AppProps) {
       playTrackAt(tracks, start);
     }
   };
+
+  // Warm the likely first tap: the first song of a playlist/album/artist
+  // page as soon as its list loads, and the top Liked Song once the
+  // library arrives. One lookup each, cached after that.
+  useEffect(() => {
+    if (collectionTracks?.tracks?.length) prefetchTrack(collectionTracks.tracks[0]);
+  }, [collectionTracks, prefetchTrack]);
+  useEffect(() => {
+    if (albumDetail?.tracks?.length) prefetchTrack(albumDetail.tracks[0]);
+  }, [albumDetail, prefetchTrack]);
+  useEffect(() => {
+    if (artistDetail?.tracks?.length) prefetchTrack(artistDetail.tracks[0]);
+  }, [artistDetail, prefetchTrack]);
+  const warmedLikedRef = useRef(false);
+  useEffect(() => {
+    if (warmedLikedRef.current || realLiked.length === 0) return;
+    warmedLikedRef.current = true;
+    const first = realLiked[0];
+    if (first) prefetchTrack(likedToTrack(first));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [realLiked.length, prefetchTrack]);
 
   const seekTo = (seconds: number) => {
     const target = Math.max(0, seconds);
@@ -1207,6 +1367,8 @@ export function SpotifyApp({ os }: AppProps) {
     return (
       <div
         key={`${t.id}-${index}`}
+        onPointerEnter={() => prefetchTrack(t)}
+        onPointerDown={() => prefetchTrack(t)}
         className={`group relative flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10 ${isCurrent ? "bg-white/10" : ""}`}
       >
         {opts?.number && (
@@ -1400,6 +1562,9 @@ export function SpotifyApp({ os }: AppProps) {
       className="flex h-full flex-col bg-[#121212] text-[13px] text-[#b3b3b3]"
       onClick={() => menuFor !== null && setMenuFor(null)}
     >
+      {/* Warm the connection to the full-song player before first play */}
+      <link rel="preconnect" href="https://www.youtube-nocookie.com" />
+      <link rel="preconnect" href="https://i.ytimg.com" />
       {/* Header */}
       <div className="flex flex-wrap items-center gap-2 px-4 pb-2 pt-3">
         <span className="mr-1 flex items-center gap-2 text-[17px] font-bold text-white">
@@ -1830,6 +1995,8 @@ export function SpotifyApp({ os }: AppProps) {
               likedFiltered.map((t, i) => (
                   <div
                     key={t.uri}
+                    onPointerEnter={() => prefetchTrack(likedToTrack(t))}
+                    onPointerDown={() => prefetchTrack(likedToTrack(t))}
                     className="group flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10"
                   >
                     <span className="w-6 shrink-0 text-center text-[12px] text-[#8a8a8a]">{i + 1}</span>
@@ -1963,17 +2130,52 @@ export function SpotifyApp({ os }: AppProps) {
                 </p>
                 <h2 className="text-[24px] font-bold leading-tight text-white">{view.item.title}</h2>
                 {view.item.subtitle && <p className="mt-1">{view.item.subtitle}</p>}
-                <span className="mt-3 flex flex-wrap gap-2">
+                <span className="mt-3 flex flex-wrap items-center gap-2">
                   {(view.item.category === "album" ||
                     view.item.category === "artist" ||
-                    view.item.category === "playlist") && (
-                    <button
-                      type="button"
-                      onClick={() => void playCollectionInFull(view.item)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#1ed760] px-3.5 py-1.5 font-bold text-black hover:scale-[1.03]"
-                    >
-                      <Play size={13} fill="currentColor" /> Play songs in full
-                    </button>
+                    view.item.category === "playlist" ||
+                    view.item.category === "liked") && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`Play ${view.item.title} in full from the beginning`}
+                        onClick={() =>
+                          view.item.category === "liked"
+                            ? playQueue(
+                                realLiked.map(likedToTrack),
+                                Math.max(
+                                  0,
+                                  realLiked.findIndex(
+                                    (x) => x.uri === view.item.uri,
+                                  ),
+                                ),
+                              )
+                            : void playCollectionInFull(view.item)
+                        }
+                        className="inline-flex items-center gap-2 rounded-full bg-[#1ed760] px-5 py-2.5 text-[14px] font-bold text-black hover:scale-[1.03]"
+                      >
+                        <Play size={16} fill="currentColor" /> Play in full
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Shuffle play ${view.item.title} in full`}
+                        onClick={() => {
+                          if (view.item.category === "liked") {
+                            playQueue(realLiked.map(likedToTrack), 0, true);
+                            return;
+                          }
+                          const ts =
+                            collectionTracks?.uri === view.item.uri
+                              ? collectionTracks.tracks
+                              : null;
+                          if (ts?.length) playQueue(ts, 0, true);
+                          else void playCollectionInFull(view.item);
+                        }}
+                        className="flex h-10 w-10 items-center justify-center rounded-full border border-white/30 text-white hover:border-white"
+                      >
+                        <Shuffle size={16} />
+                      </button>
+                    </>
                   )}
                   <a
                     href={`https://open.spotify.com/${realType(view.item)}/${realId(view.item)}`}
@@ -1986,24 +2188,13 @@ export function SpotifyApp({ os }: AppProps) {
                 </span>
               </div>
             </div>
-            <SpotifyEmbed
-              key={view.item.uri}
-              type={realType(view.item)}
-              id={realId(view.item)}
-              title={view.item.title}
-              height={
-                view.item.category === "show" || view.item.category === "audiobook"
-                  ? 152
-                  : 352
-              }
-              knownDurationMs={view.item.durationMs || undefined}
-            />
             {(view.item.category === "playlist" ||
-              view.item.category === "album") &&
+              view.item.category === "album" ||
+              view.item.category === "artist") &&
               collectionTracks?.uri === view.item.uri && (
-                <div className="mt-4">
+                <div className="mt-2">
                   <h3 className="mb-2 text-[16px] font-bold text-white">
-                    Songs
+                    {view.item.category === "artist" ? "Popular songs" : "Songs"}
                   </h3>
                   {collectionTracks.tracks === null ? (
                     <p className="flex items-center gap-2">
@@ -2011,11 +2202,17 @@ export function SpotifyApp({ os }: AppProps) {
                       Loading songs…
                     </p>
                   ) : collectionTracks.tracks.length === 0 ? (
-                    <p>Couldn't load this list — the Spotify player above still works.</p>
+                    <p>
+                      Couldn't load the song list — the Spotify player below
+                      still works, but it only plays 30-second previews that
+                      start mid-song.
+                    </p>
                   ) : (
                     collectionTracks.tracks.map((t, i) => (
                       <div
                         key={`${t.spotifyId}-${i}`}
+                        onPointerEnter={() => prefetchTrack(t)}
+                        onPointerDown={() => prefetchTrack(t)}
                         className="group flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10"
                       >
                         <span className="w-6 shrink-0 text-center text-[12px] text-[#8a8a8a]">
@@ -2053,13 +2250,40 @@ export function SpotifyApp({ os }: AppProps) {
                   )}
                 </div>
               )}
-            <p className="mt-2 text-[12px]">
-              Drag the slider under the player to move around in the song.
-              {(view.item.category === "album" ||
-                view.item.category === "artist" ||
-                view.item.category === "playlist") &&
-                " Tap any song below — or “Play songs in full” — and it plays from the beginning in the player bar."}
-            </p>
+            {(view.item.category === "show" ||
+              view.item.category === "audiobook" ||
+              (collectionTracks?.uri === view.item.uri &&
+                collectionTracks.tracks !== null &&
+                collectionTracks.tracks.length === 0)) && (
+              <div className="mt-4">
+                {(view.item.category === "playlist" ||
+                  view.item.category === "album" ||
+                  view.item.category === "artist") && (
+                  <h3 className="mb-2 text-[16px] font-bold text-white">
+                    Spotify player{" "}
+                    <span className="text-[12px] font-normal text-[#8a8a8a]">
+                      (30-second previews — these start mid-song)
+                    </span>
+                  </h3>
+                )}
+                <SpotifyEmbed
+                  key={view.item.uri}
+                  type={realType(view.item)}
+                  id={realId(view.item)}
+                  title={view.item.title}
+                  height={352}
+                  knownDurationMs={view.item.durationMs || undefined}
+                />
+              </div>
+            )}
+            {(view.item.category === "album" ||
+              view.item.category === "artist" ||
+              view.item.category === "playlist") && (
+              <p className="mt-3 text-[12px]">
+                Tap any song — or Play in full — and it plays from the
+                beginning in the player bar at the bottom.
+              </p>
+            )}
           </>
         )}
 
@@ -2332,6 +2556,15 @@ export function SpotifyApp({ os }: AppProps) {
               <X size={15} />
             </button>
           </div>
+          {(embed.type === "track" ||
+            embed.type === "album" ||
+            embed.type === "playlist") && (
+            <p className="mb-2 rounded-md border border-amber-400/50 bg-amber-400/15 px-2.5 py-1.5 text-[12px] font-semibold text-amber-200">
+              Spotify's player here only plays 30-second previews that start
+              mid-song. Songs from Liked Songs, Search, and playlist song
+              lists play in full from the beginning.
+            </p>
+          )}
           <SpotifyEmbed
             key={`${embed.type}:${embed.id}:${embed.nonce ?? 0}`}
             type={embed.type}
@@ -2346,17 +2579,23 @@ export function SpotifyApp({ os }: AppProps) {
       {/* Player bar */}
       {current && (
         <div className="shrink-0 border-t border-white/10 bg-[#181818] px-4 pb-3 pt-2">
-          {videoId && (
-            <div className="relative mx-auto mb-2 aspect-video w-full max-w-[340px] overflow-hidden rounded-lg bg-black">
+          {ytMount && (
+            <div
+              className={
+                videoId
+                  ? "relative mx-auto mb-2 aspect-video w-full max-w-[340px] overflow-hidden rounded-lg bg-black"
+                  : "h-0 overflow-hidden"
+              }
+            >
               <iframe
                 ref={ytRef}
-                key={videoId}
-                src={`https://www.youtube-nocookie.com/embed/${videoId}?enablejsapi=1&autoplay=1&controls=0&rel=0&playsinline=1&start=0`}
+                key={ytMount.nonce}
+                src={`https://www.youtube-nocookie.com/embed/${ytMount.videoId}?enablejsapi=1&autoplay=1&controls=0&rel=0&playsinline=1&start=0`}
                 title={`Now playing: ${current.title} by ${current.artist}`}
                 className="h-full w-full border-0"
                 allow="autoplay; encrypted-media; picture-in-picture"
               />
-              {!playing && !buffering && (
+              {videoId && !playing && !buffering && (
                 <button
                   type="button"
                   aria-label={`Play ${current.title} from the beginning`}
@@ -2376,7 +2615,11 @@ export function SpotifyApp({ os }: AppProps) {
               <span className="block truncate font-medium text-white">{current.title}</span>
               <span className="block truncate text-[12px]">
                 {current.artist}
-                {fullTrack ? " · full song" : " · preview"}
+                {buffering && progress === 0
+                  ? " · loading…"
+                  : fullTrack
+                    ? " · full song"
+                    : " · preview"}
               </span>
             </span>
             <button
@@ -2490,11 +2733,21 @@ export function SpotifyApp({ os }: AppProps) {
               />
             </div>
           </div>
-          <p className="mt-0.5 text-center text-[11px] text-[#8a8a8a]">
-            {fullTrack
-              ? "Full song, from the beginning. Drag the slider to move around in it."
-              : "30-second preview clip — previews start mid-song, so 0:00 here is the start of the clip."}
-          </p>
+          {fullTrack ? (
+            <p className="mt-0.5 text-center text-[11px] text-[#8a8a8a]">
+              Full song, from the beginning. Drag the slider to move around
+              in it.
+            </p>
+          ) : buffering ? (
+            <p className="mt-0.5 text-center text-[11px] text-[#8a8a8a]">
+              Loading “{current.title}”…
+            </p>
+          ) : (
+            <p className="mt-1.5 rounded-md border border-amber-400/50 bg-amber-400/15 px-2.5 py-1.5 text-center text-[12px] font-semibold text-amber-200">
+              30-second preview — this clip starts mid-song. The full
+              version of “{current.title}” couldn't be found.
+            </p>
+          )}
         </div>
       )}
     </div>
