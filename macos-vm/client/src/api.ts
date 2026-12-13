@@ -571,4 +571,39 @@ export const api = {
     save(s);
     return ok;
   },
+
+  async getSpotifyLibrary(_args: Record<string, never>) {
+    // Standalone has no access to Brian's connected Spotify account, and
+    // his library data is deliberately not bundled. Search/previews and
+    // the "On this Mac" library still work; the real synced library only
+    // appears in the Muse space.
+    return {
+      items: [] as Array<{
+        category: "playlist" | "album" | "artist" | "show" | "audiobook" | "liked";
+        uri: string;
+        title: string;
+        subtitle: string;
+        explicit: boolean;
+        pinned: boolean;
+        durationMs: number;
+        artUrl: string;
+      }>,
+      status: {
+        running: false,
+        asOf: "",
+        error:
+          "Real Spotify library sync only works in the Muse space — this standalone copy has no Spotify account access.",
+      },
+    };
+  },
+  async refreshSpotifyLibrary(_args: Record<string, never>) {
+    return {
+      status: {
+        running: false,
+        asOf: "",
+        error:
+          "Real Spotify library sync only works in the Muse space — this standalone copy has no Spotify account access.",
+      },
+    };
+  },
 };

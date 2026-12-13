@@ -30,11 +30,17 @@ This is the **standalone version**. It runs on your own computer, with no
 Muse account and no server. Files, notes, events, photos, and settings
 are saved in your browser on your computer (localStorage, tied to the
 local address below), so they start fresh, don't sync with Muse, and
-clearing that browser's site data erases them. The Spotify cover-art and Golden Gate wallpaper images are included in
-the per-app ZIP; a GitHub repo ZIP may be missing them because that
-snapshot is text-only — the app still runs, with placeholder cover art
-and a gradient Golden Gate wallpaper in the GitHub copy. A login
+clearing that browser's site data erases them. The Golden Gate wallpaper image is included in the per-app ZIP; a
+GitHub repo ZIP may be missing it because that snapshot is text-only —
+the app still runs, with a gradient Golden Gate wallpaper in the
+GitHub copy. A login
 password you set here is stored only as a salted hash in your browser.
+
+Note on Spotify: in the Muse space, Your Library shows Brian's real
+Spotify library synced read-only from his connected account. This
+standalone/GitHub copy deliberately contains none of that personal
+library data and has no Spotify account access — search, previews, and
+the "On this Mac" library still work.
 
 Contributor: Meta Muse.
 

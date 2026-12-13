@@ -1,14 +1,13 @@
-// Spotify: a full in-app music player. Search, albums, artists, Liked
-// Songs, playlists, queue, shuffle/repeat, and playback all happen inside
-// this window — nothing sends Brian out to a web player. Playback uses
-// 30-second catalog previews (Apple's public iTunes catalog API, CORS
-// enabled, no key) because a web space can't sign into his Spotify
-// account; pasted Spotify links still play through Spotify's official
-// embed player, in-app, which plays full tracks when he's logged into
-// Spotify in the browser. Library, likes, and playlists persist in
-// settings on this Mac.
+// Spotify: a full in-app music player. Your Library and Liked Songs are
+// Brian's real Spotify library, synced read-only from his connected
+// Spotify account (see server actions: refreshSpotifyLibrary /
+// saveSpotifyLibrary) and played in-app through Spotify's official embed
+// player. Search uses 30-second catalog previews (Apple's public iTunes
+// catalog API) with a fully controllable player; playlists/likes made
+// inside this app are kept separately, labeled "On this Mac".
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   ChevronLeft,
@@ -21,7 +20,10 @@ import {
   LoaderCircle,
   Pause,
   Play,
+  ExternalLink,
+  Pin,
   Plus,
+  RefreshCw,
   Repeat,
   Repeat1,
   Search,
@@ -35,21 +37,6 @@ import {
 } from "lucide-react";
 import type { AppProps } from "./os";
 import { api } from "./api";
-
-// Cover art: the per-app ZIP includes the real cover JPGs. This GitHub
-// copy is text-only (snapshot pushes can't carry binaries), so it uses
-// muted inline placeholder covers instead — everything else is the same.
-const coverArt = (label: string, color: string) =>
-  "data:image/svg+xml," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="${color}"/><circle cx="150" cy="128" r="52" fill="none" stroke="#e8e3d8" stroke-width="10"/><circle cx="150" cy="128" r="14" fill="#e8e3d8"/><text x="150" y="238" text-anchor="middle" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#e8e3d8">${label}</text></svg>`,
-  );
-const artTtpd = coverArt("TTPD", "#5b5348");
-const artEpic = coverArt("EPIC", "#44584c");
-const artGirlInRed = coverArt("girl in red", "#6b4a44");
-const artHamilton = coverArt("Hamilton", "#4c4a5a");
-const artTopHits = coverArt("Top Hits", "#3f545c");
-
 
 interface Track {
   id: number;
@@ -87,14 +74,6 @@ interface EmbedItem {
   title: string;
   subtitle: string;
 }
-
-const PICKS = [
-  { title: "THE TORTURED POETS DEPARTMENT: THE ANTHOLOGY", artist: "Taylor Swift", art: artTtpd, term: "Taylor Swift Tortured Poets Department Anthology" },
-  { title: "EPIC: The Musical", artist: "Jorge Rivera-Herrans", art: artEpic, term: "EPIC The Musical Jorge Rivera-Herrans" },
-  { title: "if i could make it go quiet", artist: "girl in red", art: artGirlInRed, term: "girl in red if i could make it go quiet" },
-  { title: "Hamilton (Original Broadway Cast Recording)", artist: "Lin-Manuel Miranda", art: artHamilton, term: "Hamilton Original Broadway Cast Recording" },
-  { title: "Today's Top Hits", artist: "Top songs right now", art: artTopHits, term: "Taylor Swift" },
-];
 
 const BROWSE = [
   "Taylor Swift",
@@ -213,22 +192,38 @@ function ArtImg({
   className: string;
 }) {
   const [url, setUrl] = useState<string | null>(() => blobCache.get(src) ?? null);
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const [near, setNear] = useState(() => blobCache.has(src));
+  // Lazy: a library of 200 covers must not fire 200 art fetches at once.
+  useEffect(() => {
+    if (near || !ref.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setNear(true);
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [near]);
   useEffect(() => {
     let live = true;
-    if (!src) return;
+    if (!src || !near || url) return;
     mediaBlobUrl(src)
       .then((u) => {
         if (live) setUrl(u);
       })
       .catch(() => {
-        if (live) setUrl(src);
+        /* keep the placeholder tile */
       });
     return () => {
       live = false;
     };
-  }, [src]);
+  }, [src, near, url]);
   if (!url)
-    return <span className={`block bg-[#2a2a2a] ${className}`} aria-hidden />;
+    return (
+      <span ref={ref} className={`block bg-[#2a2a2a] ${className}`} aria-hidden />
+    );
   return <img src={url} alt={alt} className={className} />;
 }
 const searchSongs = async (q: string, limit = 25): Promise<Track[]> =>
@@ -277,6 +272,27 @@ function SpotifyLogo({ size = 26 }: { size?: number }) {
   );
 }
 
+interface RealItem {
+  category: "playlist" | "album" | "artist" | "show" | "audiobook" | "liked";
+  uri: string;
+  title: string;
+  subtitle: string;
+  explicit: boolean;
+  pinned: boolean;
+  durationMs: number;
+  artUrl: string;
+}
+const realId = (item: RealItem) => item.uri.split(":")[2] ?? "";
+const realType = (item: RealItem) => item.uri.split(":")[1] ?? "";
+const CATEGORY_LABEL: Record<RealItem["category"], string> = {
+  playlist: "Playlist",
+  album: "Album",
+  artist: "Artist",
+  show: "Podcast",
+  audiobook: "Audiobook",
+  liked: "Song",
+};
+
 type View =
   | { kind: "home" }
   | { kind: "search" }
@@ -284,7 +300,8 @@ type View =
   | { kind: "liked" }
   | { kind: "album"; album: Album }
   | { kind: "artist"; artist: Artist }
-  | { kind: "playlist"; id: string };
+  | { kind: "playlist"; id: string }
+  | { kind: "realItem"; item: RealItem };
 
 export function SpotifyApp({ os }: AppProps) {
   const [view, setView] = useState<View>({ kind: "home" });
@@ -301,7 +318,6 @@ export function SpotifyApp({ os }: AppProps) {
     tracks: Track[] | null;
     albums: Album[];
   } | null>(null);
-  const [pickLoading, setPickLoading] = useState<string | null>(null);
   const [embed, setEmbed] = useState<EmbedItem | null>(null);
   const [paste, setPaste] = useState("");
   const [pasteError, setPasteError] = useState("");
@@ -309,6 +325,10 @@ export function SpotifyApp({ os }: AppProps) {
   const [showQueue, setShowQueue] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState<"all" | RealItem["category"]>("all");
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [likedQuery, setLikedQuery] = useState("");
+  const [syncing, setSyncing] = useState(false);
 
   // Player state
   const [queue, setQueue] = useState<Track[]>([]);
@@ -351,6 +371,60 @@ export function SpotifyApp({ os }: AppProps) {
     () => parseJson<EmbedItem[]>(os.settings["spotifyLibrary"], []),
     [os.settings],
   );
+
+  // Brian's real Spotify library, synced from his connected account.
+  const libraryQueryResult = useQuery({
+    queryKey: ["spotify-library"],
+    queryFn: () => api.getSpotifyLibrary({}),
+    refetchInterval: (q) => (q.state.data?.status.running ? 5000 : false),
+  });
+  const realItems: RealItem[] = libraryQueryResult.data?.items ?? [];
+  const syncStatus = libraryQueryResult.data?.status;
+  const realPlaylists = realItems.filter((i) => i.category === "playlist");
+  const realAlbums = realItems.filter((i) => i.category === "album");
+  const realArtists = realItems.filter((i) => i.category === "artist");
+  const realShows = realItems.filter((i) => i.category === "show");
+  const realAudiobooks = realItems.filter((i) => i.category === "audiobook");
+  const realLiked = realItems.filter((i) => i.category === "liked");
+  const libraryLoaded = libraryQueryResult.data !== undefined;
+  const syncRunning = Boolean(syncStatus?.running) || syncing;
+
+  const refreshLibrary = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await api.refreshSpotifyLibrary({});
+      await libraryQueryResult.refetch();
+    } catch {
+      os.notify("Spotify", "Couldn't start the library sync just now.");
+    } finally {
+      setSyncing(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // First open (or a day-old copy) syncs itself; the Refresh button in
+  // Your Library does the same on demand.
+  const autoSyncRef = useRef(false);
+  useEffect(() => {
+    if (!libraryLoaded || autoSyncRef.current || syncStatus?.running) return;
+    const asOf = syncStatus?.asOf ? Date.parse(syncStatus.asOf) : 0;
+    if (realItems.length === 0 || Date.now() - asOf > 24 * 60 * 60 * 1000) {
+      autoSyncRef.current = true;
+      void refreshLibrary();
+    }
+  }, [libraryLoaded, realItems.length, syncStatus, refreshLibrary]);
+
+  const openRealItem = (item: RealItem) => {
+    audioRef.current?.pause();
+    setPlaying(false);
+    setEmbed(null);
+    setView({ kind: "realItem", item });
+  };
+  const playRealTrack = (item: RealItem) => {
+    audioRef.current?.pause();
+    setPlaying(false);
+    setEmbed({ type: "track", id: realId(item), title: item.title, subtitle: item.subtitle });
+  };
 
   const save = useCallback(
     (key: string, value: unknown) => os.setSetting(key, JSON.stringify(value)),
@@ -570,37 +644,6 @@ export function SpotifyApp({ os }: AppProps) {
     }
   };
 
-  const openPick = async (pick: (typeof PICKS)[number], play = false) => {
-    setPickLoading(pick.title);
-    try {
-      if (pick.title === "Today's Top Hits") {
-        const tracks = await searchSongs("Taylor Swift", 20);
-        if (play) playQueue(tracks);
-        else {
-          setView({ kind: "search" });
-          setQuery("Taylor Swift");
-          setSearchState({ kind: "done", tracks, albums: [], artists: [] });
-        }
-        return;
-      }
-      const albums = await searchAlbums(pick.term, 8);
-      const album =
-        albums.find((a) => a.artist.toLowerCase().includes(pick.artist.split(" ")[0]!.toLowerCase())) ??
-        albums[0];
-      if (!album) throw new Error("not found");
-      if (play) {
-        const tracks = await albumTracks(album.id);
-        playQueue(tracks);
-      } else {
-        await openAlbum(album);
-      }
-    } catch {
-      os.notify("Spotify", `Couldn't load “${pick.title}” just now.`);
-    } finally {
-      setPickLoading(null);
-    }
-  };
-
   const runSearch = async (raw: string) => {
     const q = raw.trim();
     if (!q) return;
@@ -814,6 +857,64 @@ export function SpotifyApp({ os }: AppProps) {
     </div>
   );
 
+  const realArt = (item: RealItem, className: string) =>
+    item.artUrl ? (
+      <ArtImg src={item.artUrl} alt="" className={className} />
+    ) : (
+      <span className={`flex items-center justify-center bg-[#2a2a2a] text-[#8a8a8a] ${className}`}>
+        <ListMusic size={20} />
+      </span>
+    );
+
+  const realRow = (item: RealItem) => (
+    <button
+      key={`${item.category}-${item.uri}`}
+      type="button"
+      onClick={() => openRealItem(item)}
+      aria-label={`Open ${CATEGORY_LABEL[item.category].toLowerCase()} ${item.title}`}
+      className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-white/10"
+    >
+      {realArt(item, `h-12 w-12 shrink-0 object-cover ${item.category === "artist" ? "rounded-full" : "rounded"}`)}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5 truncate font-semibold text-white">
+          <span className="truncate">{item.title}</span>
+          {item.explicit && (
+            <span className="shrink-0 rounded-sm bg-[#b3b3b3] px-1 text-[9px] font-bold leading-3.5 text-black">E</span>
+          )}
+          {item.pinned && <Pin size={12} className="shrink-0 text-[#1ed760]" aria-label="Pinned" />}
+        </span>
+        <span className="block truncate text-[12px]">
+          {CATEGORY_LABEL[item.category]}
+          {item.subtitle ? ` · ${item.subtitle}` : ""}
+        </span>
+      </span>
+    </button>
+  );
+
+  const syncLine = (
+    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+      <span>
+        {syncRunning
+          ? "Syncing from your Spotify account…"
+          : syncStatus?.asOf
+            ? `Synced from your Spotify · ${new Date(syncStatus.asOf).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${realPlaylists.length} playlists · ${realAlbums.length} albums · ${realArtists.length} artists · ${realShows.length} shows · ${realLiked.length} liked songs`
+            : "Your real Spotify library will appear here once it syncs."}
+      </span>
+      {syncStatus?.error && !syncRunning && (
+        <span className="text-[#f3727f]">{syncStatus.error}</span>
+      )}
+      <button
+        type="button"
+        onClick={() => void refreshLibrary()}
+        disabled={syncRunning}
+        className="flex items-center gap-1.5 rounded-full bg-[#2a2a2a] px-3 py-1 font-semibold text-white hover:bg-[#3a3a3a] disabled:opacity-50"
+      >
+        <RefreshCw size={13} className={syncRunning ? "animate-spin" : ""} />
+        {syncRunning ? "Syncing…" : "Refresh"}
+      </button>
+    </div>
+  );
+
   const navBtn = (v: View["kind"], label: string, icon: React.ReactNode) => (
     <button
       type="button"
@@ -852,75 +953,81 @@ export function SpotifyApp({ os }: AppProps) {
         {view.kind === "home" && (
           <>
             <h2 className="mb-1 mt-2 text-[22px] font-bold text-white">{greeting}, Brian</h2>
-            <p className="mb-4 max-w-lg leading-relaxed">
-              Search, play, like songs, and build playlists — everything happens
-              right here in the app.
-            </p>
-            <div className="mb-6 grid grid-cols-2 gap-2 lg:grid-cols-3">
-              <button
-                type="button"
-                onClick={() => setView({ kind: "liked" })}
-                className="flex items-center gap-3 rounded-md bg-white/10 p-2 text-left transition hover:bg-white/15"
-              >
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-gradient-to-br from-[#4a3aff] to-[#8ec5fc]">
-                  <Heart size={20} fill="white" color="white" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block truncate font-semibold text-white">Liked Songs</span>
-                  <span className="block text-[12px]">{liked.length} songs</span>
-                </span>
-              </button>
-              {playlists.slice(0, 5).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setView({ kind: "playlist", id: p.id })}
-                  className="flex items-center gap-3 rounded-md bg-white/10 p-2 text-left transition hover:bg-white/15"
-                >
-                  {p.tracks[0]?.art ? (
-                    <ArtImg src={p.tracks[0].art} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />
-                  ) : (
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-[#2a2a2a]">
-                      <ListMusic size={20} />
+            <div className="mb-4">{syncLine}</div>
+            {realItems.length === 0 ? (
+              <p className="mb-6 max-w-md leading-relaxed">
+                {syncRunning
+                  ? "Pulling your playlists, albums, artists, shows, and Liked Songs from your Spotify account…"
+                  : "Nothing synced yet. Tap Refresh and your real library will show up here."}
+              </p>
+            ) : (
+              <>
+                <div className="mb-6 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => setView({ kind: "liked" })}
+                    className="flex items-center gap-3 rounded-md bg-white/10 p-2 text-left transition hover:bg-white/15"
+                  >
+                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-gradient-to-br from-[#4a3aff] to-[#8ec5fc]">
+                      <Heart size={20} fill="white" color="white" />
                     </span>
-                  )}
-                  <span className="min-w-0">
-                    <span className="block truncate font-semibold text-white">{p.name}</span>
-                    <span className="block text-[12px]">{p.tracks.length} songs</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <h3 className="mb-3 text-[19px] font-bold text-white">Made for Brian</h3>
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-              {PICKS.map((pick) => (
-                <div key={pick.title} className="group relative rounded-lg bg-[#1f1f1f] p-3.5 transition hover:bg-[#2a2a2a]">
-                  <button
-                    type="button"
-                    onClick={() => void openPick(pick)}
-                    aria-label={`Open ${pick.title}`}
-                    className="block w-full text-left"
-                  >
-                    <img src={pick.art} alt={`${pick.title} cover art`} className="mb-3 aspect-square w-full rounded-md object-cover shadow-lg" />
-                    <span className="block truncate font-semibold text-white">{pick.title}</span>
-                    <span className="mt-0.5 block truncate text-[12px] text-[#b3b3b3]">{pick.artist}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold text-white">Liked Songs</span>
+                      <span className="block text-[12px]">{realLiked.length} songs</span>
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`Play ${pick.title}`}
-                    onClick={() => void openPick(pick, true)}
-                    className="absolute right-5 top-[52%] flex h-11 w-11 items-center justify-center rounded-full bg-[#1ed760] text-black shadow-lg transition hover:scale-105"
-                  >
-                    {pickLoading === pick.title ? (
-                      <LoaderCircle size={19} className="animate-spin" />
-                    ) : (
-                      <Play size={19} className="ml-0.5" fill="currentColor" />
-                    )}
-                  </button>
+                  {realPlaylists
+                    .filter((pl) => pl.title !== "Liked Songs" && pl.title !== "Your Episodes")
+                    .slice(0, 5)
+                    .map((pl) => (
+                      <button
+                        key={pl.uri}
+                        type="button"
+                        onClick={() => openRealItem(pl)}
+                        className="flex items-center gap-3 rounded-md bg-white/10 p-2 text-left transition hover:bg-white/15"
+                      >
+                        {realArt(pl, "h-12 w-12 shrink-0 rounded object-cover")}
+                        <span className="min-w-0">
+                          <span className="block truncate font-semibold text-white">{pl.title}</span>
+                          <span className="block truncate text-[12px]">Playlist{pl.subtitle ? ` · ${pl.subtitle}` : ""}</span>
+                        </span>
+                      </button>
+                    ))}
                 </div>
-              ))}
-            </div>
+
+                <h3 className="mb-3 text-[19px] font-bold text-white">Your albums</h3>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+                  {realAlbums.slice(0, 10).map((album) => (
+                    <button
+                      key={album.uri}
+                      type="button"
+                      onClick={() => openRealItem(album)}
+                      aria-label={`Open album ${album.title} by ${album.subtitle}`}
+                      className="rounded-lg bg-[#1f1f1f] p-3.5 text-left transition hover:bg-[#2a2a2a]"
+                    >
+                      {realArt(album, "mb-3 aspect-square w-full rounded-md object-cover shadow-lg")}
+                      <span className="block truncate font-semibold text-white">{album.title}</span>
+                      <span className="mt-0.5 block truncate text-[12px] text-[#b3b3b3]">{album.subtitle}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <h3 className="mb-3 mt-7 text-[19px] font-bold text-white">Artists you follow</h3>
+                <div className="flex flex-wrap gap-2">
+                  {realArtists.map((artist) => (
+                    <button
+                      key={artist.uri}
+                      type="button"
+                      onClick={() => openRealItem(artist)}
+                      className="flex items-center gap-2 rounded-full bg-[#2a2a2a] py-1 pl-1 pr-3.5 font-medium text-white hover:bg-[#3a3a3a]"
+                    >
+                      {realArt(artist, "h-7 w-7 shrink-0 rounded-full object-cover")}
+                      {artist.title}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
             {recent.length > 0 && (
               <>
@@ -1235,34 +1342,70 @@ export function SpotifyApp({ os }: AppProps) {
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide">Playlist</p>
                 <h2 className="text-[28px] font-bold leading-tight text-white">Liked Songs</h2>
-                <p>{liked.length} songs</p>
-                <div className="mt-3 flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label="Play Liked Songs"
-                    disabled={liked.length === 0}
-                    onClick={() => playQueue(liked)}
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[#1ed760] text-black transition hover:scale-105 disabled:opacity-40"
-                  >
-                    <Play size={20} className="ml-0.5" fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={liked.length === 0}
-                    onClick={() => playQueue(liked, 0, true)}
-                    className="flex items-center gap-1.5 rounded-full border border-white/30 px-3.5 py-1.5 font-semibold text-white hover:border-white disabled:opacity-40"
-                  >
-                    <Shuffle size={14} /> Shuffle
-                  </button>
-                </div>
+                <p>{realLiked.length} songs · from your Spotify account</p>
               </div>
             </div>
-            {liked.length === 0 ? (
+            <div className="mb-3">{syncLine}</div>
+            {realLiked.length > 0 && (
+              <div className="relative mb-3 max-w-md">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#b3b3b3]" />
+                <input
+                  aria-label="Search Liked Songs"
+                  value={likedQuery}
+                  onChange={(e) => setLikedQuery(e.target.value)}
+                  placeholder="Search Liked Songs"
+                  className="h-9 w-full rounded-full bg-[#2a2a2a] pl-9 pr-4 text-white outline-none placeholder:text-[#8a8a8a] focus:ring-2 focus:ring-white"
+                />
+              </div>
+            )}
+            {realLiked.length === 0 ? (
               <p className="max-w-md leading-relaxed">
-                Songs you like will live here. Tap the heart on any song to add it.
+                {syncRunning
+                  ? "Syncing your Liked Songs from Spotify…"
+                  : "No Liked Songs synced yet. Tap Refresh above."}
               </p>
             ) : (
-              liked.map((t, i) => trackRow(t, liked, i, { number: true }))
+              realLiked
+                .filter(
+                  (t) =>
+                    !likedQuery.trim() ||
+                    `${t.title} ${t.subtitle}`.toLowerCase().includes(likedQuery.trim().toLowerCase()),
+                )
+                .map((t, i) => (
+                  <div
+                    key={t.uri}
+                    className="group flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10"
+                  >
+                    <span className="w-6 shrink-0 text-center text-[12px] text-[#8a8a8a]">{i + 1}</span>
+                    <button
+                      type="button"
+                      aria-label={`Play ${t.title} by ${t.subtitle}`}
+                      onClick={() => playRealTrack(t)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-black transition hover:scale-105"
+                    >
+                      <Play size={15} className="ml-0.5" fill="currentColor" />
+                    </button>
+                    <button type="button" onClick={() => playRealTrack(t)} className="min-w-0 flex-1 text-left">
+                      <span className="flex items-center gap-1.5 truncate font-medium text-white">
+                        <span className="truncate">{t.title}</span>
+                        {t.explicit && (
+                          <span className="shrink-0 rounded-sm bg-[#b3b3b3] px-1 text-[9px] font-bold leading-3.5 text-black">E</span>
+                        )}
+                      </span>
+                      <span className="block truncate text-[12px] text-[#b3b3b3]">{t.subtitle}</span>
+                    </button>
+                    <span className="shrink-0 text-[12px] text-[#b3b3b3]">{fmtMs(t.durationMs)}</span>
+                  </div>
+                ))
+            )}
+            {liked.length > 0 && (
+              <>
+                <h3 className="mb-2 mt-7 text-[17px] font-bold text-white">Liked on this Mac</h3>
+                <p className="mb-2 max-w-md text-[12.5px]">
+                  Songs you hearted inside this app. These are separate from your Spotify Liked Songs above.
+                </p>
+                {liked.map((t, i) => trackRow(t, liked, i, { number: true }))}
+              </>
             )}
           </>
         )}
@@ -1343,6 +1486,55 @@ export function SpotifyApp({ os }: AppProps) {
           </>
         )}
 
+        {view.kind === "realItem" && (
+          <>
+            <button
+              type="button"
+              onClick={() => setView({ kind: "library" })}
+              className="mb-3 flex items-center gap-1 font-semibold text-white hover:underline"
+            >
+              <ChevronLeft size={16} /> Your Library
+            </button>
+            <div className="mb-4 flex items-end gap-4">
+              {realArt(
+                view.item,
+                `h-32 w-32 shrink-0 object-cover shadow-2xl ${view.item.category === "artist" ? "rounded-full" : "rounded-md"}`,
+              )}
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide">
+                  {CATEGORY_LABEL[view.item.category]}
+                  {view.item.pinned ? " · Pinned" : ""}
+                </p>
+                <h2 className="text-[24px] font-bold leading-tight text-white">{view.item.title}</h2>
+                {view.item.subtitle && <p className="mt-1">{view.item.subtitle}</p>}
+                <a
+                  href={`https://open.spotify.com/${realType(view.item)}/${realId(view.item)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/30 px-3.5 py-1.5 font-semibold text-white hover:border-white"
+                >
+                  Open in Spotify <ExternalLink size={13} />
+                </a>
+              </div>
+            </div>
+            <iframe
+              key={view.item.uri}
+              src={`https://open.spotify.com/embed/${realType(view.item)}/${realId(view.item)}?utm_source=generator&theme=0`}
+              title={`Spotify player: ${view.item.title}`}
+              className={`w-full rounded-xl border-0 ${
+                view.item.category === "show" || view.item.category === "audiobook"
+                  ? "h-[152px]"
+                  : "h-[352px]"
+              }`}
+              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+              loading="lazy"
+            />
+            <p className="mt-2 text-[12px]">
+              Plays here in the app. Full tracks play when you're signed into Spotify in this browser.
+            </p>
+          </>
+        )}
+
         {view.kind === "library" && (
           <>
             <div className="mb-4 mt-2 flex flex-wrap items-center gap-3">
@@ -1399,13 +1591,76 @@ export function SpotifyApp({ os }: AppProps) {
               </span>
               <span>
                 <span className="block font-semibold text-white">Liked Songs</span>
-                <span className="block text-[12px]">Playlist · {liked.length} songs</span>
+                <span className="block text-[12px]">Playlist · {realLiked.length} songs</span>
               </span>
             </button>
 
+            <div className="mb-3">{syncLine}</div>
+            <div className="relative mb-3 max-w-md">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#b3b3b3]" />
+              <input
+                aria-label="Search your library"
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+                placeholder="Search in Your Library"
+                className="h-9 w-full rounded-full bg-[#2a2a2a] pl-9 pr-4 text-white outline-none placeholder:text-[#8a8a8a] focus:ring-2 focus:ring-white"
+              />
+            </div>
+            <div className="mb-3 flex flex-wrap gap-2">
+              {(
+                [
+                  ["all", "All"],
+                  ["playlist", "Playlists"],
+                  ["album", "Albums"],
+                  ["artist", "Artists"],
+                  ["show", "Podcasts & Shows"],
+                  ["audiobook", "Audiobooks"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={libraryFilter === value}
+                  onClick={() => setLibraryFilter(value)}
+                  className={`rounded-full px-3.5 py-1.5 font-semibold transition ${
+                    libraryFilter === value
+                      ? "bg-white text-black"
+                      : "bg-[#2a2a2a] text-white hover:bg-[#3a3a3a]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {realItems.length === 0 ? (
+              <p className="mb-5 max-w-md leading-relaxed">
+                {syncRunning
+                  ? "Syncing your library from Spotify — playlists, albums, artists, shows, and Liked Songs…"
+                  : "Nothing synced yet. Tap Refresh and your real Spotify library will appear here."}
+              </p>
+            ) : (
+              <div className="mb-6">
+                {realItems
+                  .filter((i) => i.category !== "liked")
+                  .filter((i) => libraryFilter === "all" || i.category === libraryFilter)
+                  .filter(
+                    (i) =>
+                      !libraryQuery.trim() ||
+                      `${i.title} ${i.subtitle}`.toLowerCase().includes(libraryQuery.trim().toLowerCase()),
+                  )
+                  .map(realRow)}
+                {libraryFilter === "audiobook" && realAudiobooks.length === 0 && (
+                  <p>No audiobooks in your Spotify library.</p>
+                )}
+              </div>
+            )}
+
+            {(playlists.length > 0 || savedAlbums.length > 0 || legacyLinks.length > 0) && (
+              <h3 className="mb-1 text-[17px] font-bold text-white">On this Mac</h3>
+            )}
             {playlists.length > 0 && (
               <>
-                <h3 className="mb-2 text-[17px] font-bold text-white">Playlists</h3>
+                <h3 className="mb-2 text-[15px] font-bold text-white">Playlists made here</h3>
                 <div className="mb-5">
                   {playlists.map((p) => (
                     <button
@@ -1433,7 +1688,7 @@ export function SpotifyApp({ os }: AppProps) {
 
             {savedAlbums.length > 0 && (
               <>
-                <h3 className="mb-3 text-[17px] font-bold text-white">Saved albums</h3>
+                <h3 className="mb-3 text-[15px] font-bold text-white">Albums saved here</h3>
                 <div className="mb-5 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
                   {savedAlbums.map(albumCard)}
                 </div>
@@ -1442,7 +1697,7 @@ export function SpotifyApp({ os }: AppProps) {
 
             {legacyLinks.length > 0 && (
               <>
-                <h3 className="mb-2 text-[17px] font-bold text-white">Saved Spotify links</h3>
+                <h3 className="mb-2 text-[15px] font-bold text-white">Saved Spotify links</h3>
                 <div className="mb-5">
                   {legacyLinks.map((item) => (
                     <div key={`${item.type}:${item.id}`} className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-white/10">
@@ -1481,12 +1736,7 @@ export function SpotifyApp({ os }: AppProps) {
               </>
             )}
 
-            {liked.length === 0 && playlists.length === 0 && savedAlbums.length === 0 && legacyLinks.length === 0 && (
-              <p className="max-w-md leading-relaxed">
-                Nothing here yet. Like a song, save an album, or create a playlist
-                and it will live here on this Mac.
-              </p>
-            )}
+
           </>
         )}
       </div>
