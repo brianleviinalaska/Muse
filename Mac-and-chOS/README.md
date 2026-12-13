@@ -8,12 +8,18 @@
 > apps), not just this one. This is a downloadable ZIP with a double-click
 > launcher — not a signed/notarized App Store app. See the Mac steps below.
 
-A full macOS-style desktop that runs in your browser, signed in as
-Brianleviinalaska: boot and login screen (set a real login password in
-System Settings > Users & Groups), menu bar, magnifying Dock,
+A full macOS-style desktop that runs in your browser. It starts signed
+out — nobody is on Brianleviinalaska's account by default. Brian signs
+in as Brianleviinalaska, and anyone else can create and sign in to
+their own account with their own email and password, with their own
+home folder, files, settings, and calendar (set a real login password
+in System Settings > Users & Groups). Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, Control Center, Notification Center,
-Mission Control, Siri, full-screen mode, Force Quit Applications, and
+Mission Control, Siri (a no-video voice call with Raven, Brian's Muse
+assistant), the Muse app (chat with Raven; live replies in the Muse
+space — this standalone copy has no Muse connection, so it says so
+plainly and desktop commands like "Open Chess" still work), full-screen mode, Force Quit Applications, and
 Apple-menu sleep/restart/lock/shut down. The full default Mac app set
 is here — Finder, Safari (real websites inside the desktop; standalone
 your browser fetches pages directly, so sites that block cross-origin
@@ -22,7 +28,7 @@ Contacts, Reminders, Notes, Calendar, Photos, Maps, Weather, FaceTime,
 App Store, Podcasts, TV, Books, News, Stocks, Find My, Photo Booth,
 Preview, QuickTime Player, Voice Memos, Freeform, Chess, Activity
 Monitor, Disk Utility, Time Machine, Terminal, TextEdit, Calculator,
-Clock, System Settings, and Trash — with Spotify instead of Music,
+Clock, System Settings, Muse, and Trash — with Spotify instead of Music,
 all sharing one persistent virtual filesystem. Weather, stocks, news,
 and catalogs show real data fetched by your browser.
 
@@ -47,8 +53,8 @@ local address below), so they start fresh, don't sync with Muse, and
 clearing that browser's site data erases them. The Golden Gate wallpaper image is included in the per-app ZIP; a
 GitHub repo ZIP may be missing it because that snapshot is text-only —
 the app still runs, with a gradient Golden Gate wallpaper in the
-GitHub copy. A login
-password you set here is stored only as a salted hash in your browser.
+GitHub copy. Account passwords are stored only as salted hashes in your browser,
+and session tokens only as hashes with an expiry.
 
 Note on Spotify: in the Muse space, Your Library shows Brian's real
 Spotify library synced read-only from his connected account. This

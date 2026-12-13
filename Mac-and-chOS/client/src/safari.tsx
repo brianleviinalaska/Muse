@@ -13,19 +13,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  ExternalLink,
-  Globe,
-  Home,
-  LoaderCircle,
-  Lock,
-  Plus,
-  RotateCcw,
-  Search,
-  Star,
-  WifiOff,
-  X,
+ChevronLeft,
+ChevronRight,
+ExternalLink,
+Globe,
+Home,
+LoaderCircle,
+Lock,
+Plus,
+RotateCcw,
+Search,
+Star,
+WifiOff,
+X,
 } from "lucide-react";
 import { api } from "./api";
 import type { AppProps } from "./os";

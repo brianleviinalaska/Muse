@@ -17,9 +17,7 @@ import {
 BatteryCharging,
 BatteryFull,
 Bluetooth,
-Maximize,
-Mic,
-Minimize,
+Maximize, Minimize,
 Minus,
 Moon,
 Plus,
@@ -29,15 +27,11 @@ Search,
 SlidersHorizontal,
 Wifi,
 WifiOff,
-X,
+X
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "./shims";
-
-const FIELDS = actionFields();
 import {
-ACCOUNT_NAME,
-APPS,
 AppIcon,
 INSTALLED_APPS,
 MirroredIcon,
@@ -49,48 +43,51 @@ AppleLogo,
 DOCK_APPS,
 FileGlyph,
 HOME,
-TRASH,
 appMeta,
 childrenOf,
 fileAt,
 nameOf,
 uniquePath,
 wallpaperCss,
+type AccountInfo,
 type AppId,
 type AppProps,
 type OS,
 type VFile,
-type WinState,
+type WinState
 } from "./os";
 import { FinderApp, MenuItem, MirroredAppsControls, NotesApp, TerminalApp, TextEditApp } from "./apps1";
 import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
 import { SafariApp } from "./safari";
 import { SpotifyApp } from "./spotify";
+import { MuseApp, RavenCall } from "./muse";
 import { SettingsApp } from "./settings";
 import { ContactsApp, MailApp, MessagesApp, RemindersApp } from "./apps3";
 import {
-  AppStoreApp,
-  BooksApp,
-  MapsApp,
-  NewsApp,
-  PodcastsApp,
-  StocksApp,
-  TvApp,
-  WeatherApp,
+AppStoreApp,
+BooksApp,
+MapsApp,
+NewsApp,
+PodcastsApp,
+StocksApp,
+TvApp,
+WeatherApp,
 } from "./apps4";
 import {
-  ActivityMonitorApp,
-  ChessApp,
-  DiskUtilityApp,
-  FaceTimeApp,
-  FindMyApp,
-  FreeformApp,
-  PhotoBoothApp,
-  PreviewApp,
-  QuickTimeApp,
-  TimeMachineApp,
-  VoiceMemosApp,
+ActivityMonitorApp,
+ChessApp,
+DiskUtilityApp,
+FaceTimeApp,
+FindMyApp,
+FreeformApp,
+PhotoBoothApp,
+PreviewApp,
+QuickTimeApp,
+TimeMachineApp,
+VoiceMemosApp,
 } from "./apps5";
+
+const FIELDS = actionFields();
 
 type State = ApiResponse<typeof api, "getState">;
 type Phase = "boot" | "login" | "desktop" | "sleep" | "off";
@@ -104,18 +101,45 @@ interface Toast {
 
 const MENU_NAMES = ["File", "Edit", "View", "Window", "Help"] as const;
 
+// The signed-in account for THIS browser. A new person on their own
+// device starts with no session — signed out, never on Brian's account
+// by default — and signs in (or creates an account) with their own
+// email at the login screen. Logging out clears the session.
+const SESSION_KEY = "mac-and-chos.session.v1";
+
+function loadSession(): { email: string; token: string } {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return { email: "", token: "" };
+    const parsed = JSON.parse(raw) as { email?: unknown; token?: unknown };
+    return {
+      email: typeof parsed.email === "string" ? parsed.email : "",
+      token: typeof parsed.token === "string" ? parsed.token : "",
+    };
+  } catch {
+    return { email: "", token: "" };
+  }
+}
+
 export function App() {
   const queryClient = useQueryClient();
+  const [session, setSession] = useState(loadSession);
+  const sessionEmail = session.email;
+  const sessionToken = session.token;
   const stateQuery = useQuery({
-    queryKey: ["state"],
-    queryFn: () => api.getState({}),
+    queryKey: ["state", sessionEmail],
+    queryFn: () => api.getState({ token: sessionToken }),
   });
   const state: State = stateQuery.data ?? {
     files: [],
     settings: {},
     events: [],
     hasPassword: false,
+    account: null,
+    accounts: [],
   };
+  const account = state.account;
+  const accounts = state.accounts;
   const settings = state.settings;
   const [systemDark, setSystemDark] = useState(
     () =>
@@ -131,12 +155,11 @@ export function App() {
   const appearance = settings["appearance"] ?? "dark";
   const dark = appearance === "auto" ? systemDark : appearance !== "light";
   const accent = settings["accent"] ?? "#b5654a";
-  // Account identity is Brianleviinalaska; the old "Brian" default maps
-  // to it. Renaming in Settings still works for any other name.
-  const userName =
-    !settings["userName"] || settings["userName"] === "Brian"
-      ? ACCOUNT_NAME
-      : settings["userName"];
+  // Identity comes from the signed-in account. Signed out (login
+  // screen) there is no user — nobody is on Brian's account by default.
+  const userName = account?.name ?? "";
+  const home = account?.home ?? HOME;
+  const trash = `${home}/.Trash`;
   const wallpaper =
     settings["wallpaper"] === "custom" && settings["wallpaperCustom"]
       ? `url(${settings["wallpaperCustom"]}) center/cover no-repeat`
@@ -216,6 +239,8 @@ export function App() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
   const notify = useCallback((title: string, body: string) => {
     const toast: Toast = { id: toastIdRef.current++, title, body, at: new Date() };
     setNotifLog((t) => [toast, ...t].slice(0, 20));
@@ -386,7 +411,7 @@ export function App() {
             : f,
         ),
       }));
-      persist(api.movePath({ from, to }));
+      persist(api.movePath({ from, to, token: sessionToken }));
     },
     [patchState, persist],
   );
@@ -404,9 +429,9 @@ export function App() {
         ...st,
         settings: { ...st.settings, "mirroredApps.v1": value },
       }));
-      persist(api.setSetting({ key: "mirroredApps.v1", value }));
+      persist(api.setSetting({ key: "mirroredApps.v1", value, token: sessionToken }));
     },
-    [patchState, persist],
+    [patchState, persist, sessionToken],
   );
   const addMirroredApps = useCallback(
     (
@@ -560,8 +585,15 @@ export function App() {
       dark,
       accent,
       userName,
+      accountEmail: account?.email ?? sessionEmail,
+      sessionToken,
+      home,
+      isOwner: account?.isOwner ?? false,
+      accounts,
       hasPassword: state.hasPassword,
       lockScreen,
+      signOut: () => powerActionRef.current("logout"),
+      openCall: () => setOverlay("siri"),
       openApp: (app, opts) => openApp(app, opts),
       mirroredApps,
       addMirroredApps,
@@ -601,7 +633,7 @@ export function App() {
                 ],
           };
         });
-        persist(api.writeFile({ path, content }));
+        persist(api.writeFile({ path, content, token: sessionToken }));
       },
       createDir: (path) => {
         patchState((s) =>
@@ -623,30 +655,30 @@ export function App() {
                 ],
               },
         );
-        persist(api.createDir({ path }));
+        persist(api.createDir({ path, token: sessionToken }));
       },
       deletePath: (path) => {
         patchState((s) => ({
           ...s,
           files: s.files.filter((f) => f.path !== path && !f.path.startsWith(path + "/")),
         }));
-        persist(api.deletePath({ path }));
+        persist(api.deletePath({ path, token: sessionToken }));
       },
       movePath: movePathFn,
       trashPath: (path) => {
-        const to = uniquePath(state.files, TRASH, nameOf(path));
+        const to = uniquePath(state.files, trash, nameOf(path));
         movePathFn(path, to);
         notify("Finder", `Moved “${nameOf(path)}” to Trash`);
       },
       setSetting: (key, value) => {
         patchState((s) => ({ ...s, settings: { ...s.settings, [key]: value } }));
-        persist(api.setSetting({ key, value }));
+        persist(api.setSetting({ key, value, token: sessionToken }));
       },
       addEvent: (title, date, time) => {
         const tempId = -Date.now();
         patchState((s) => ({ ...s, events: [...s.events, { id: tempId, title, date, time }] }));
         api
-          .addEvent({ title, date, time })
+          .addEvent({ title, date, time, token: sessionToken })
           .then(({ id }) =>
             patchState((s) => ({
               ...s,
@@ -657,7 +689,7 @@ export function App() {
       },
       deleteEvent: (id) => {
         patchState((s) => ({ ...s, events: s.events.filter((e) => e.id !== id) }));
-        if (id > 0) persist(api.deleteEvent({ id }));
+        if (id > 0) persist(api.deleteEvent({ id, token: sessionToken }));
       },
       uploadImage: (file) => {
         if (file.size > 9 * 1024 * 1024) {
@@ -666,7 +698,7 @@ export function App() {
         }
         fileToBase64(file)
           .then(({ dataBase64, mimeType }) =>
-            api.uploadImage({ name: file.name, dataBase64, mimeType }),
+            api.uploadImage({ name: file.name, dataBase64, mimeType, token: sessionToken }),
           )
           .then(() => {
             notify("Photos", `Imported ${file.name}`);
@@ -678,7 +710,7 @@ export function App() {
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
+    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
   );
 
   // ---- window management ----
@@ -712,7 +744,7 @@ export function App() {
                   minimized: false,
                   payloadPath: opts?.path ?? w.payloadPath,
                   payloadPane: opts?.pane ?? w.payloadPane,
-                  title: opts?.title ?? windowTitle(app, opts?.path),
+                  title: opts?.title ?? windowTitle(app, opts?.path, userNameRef.current),
                 }
               : w,
           );
@@ -728,7 +760,7 @@ export function App() {
         const win: WinState = {
           id: winIdRef.current++,
           app,
-          title: opts?.title ?? windowTitle(app, opts?.path),
+          title: opts?.title ?? windowTitle(app, opts?.path, userNameRef.current),
           x: small ? 6 : Math.max(8, (vw - w) / 2 - 60 + cascade),
           y: small ? 40 : Math.max(38, (vh - h) / 2 - 36 + cascade),
           w,
@@ -830,7 +862,7 @@ export function App() {
       if (app === "finder") {
         // Finder relaunches, like a real Mac.
         setWindows((ws) => ws.filter((w) => w.app !== "finder" && w.app !== "trash"));
-        setTimeout(() => openApp("finder", { path: HOME }), 250);
+        setTimeout(() => openApp("finder", { path: home }), 250);
         notify("Finder", "Finder has relaunched.");
         return;
       }
@@ -899,7 +931,9 @@ export function App() {
     setOverlay(null);
     setForceQuitOpen(false);
     if (action === "sleep") {
-      setLoginReason("sleep");
+      // Sleeping from the login screen wakes back to the signed-out
+      // picker, not to whoever signed in last on this browser.
+      setLoginReason(phase === "desktop" ? "sleep" : "boot");
       setPhase("sleep");
     } else if (action === "restart") {
       setWindows([]);
@@ -913,11 +947,22 @@ export function App() {
       setLoginReason("lock");
       setPhase("login");
     } else {
+      // Log out: clear this browser's session so the next person
+      // starts signed out, not on this account.
       setWindows([]);
+      void api.signOut({ token: sessionToken }).catch(() => undefined);
+      try {
+        localStorage.removeItem(SESSION_KEY);
+      } catch {
+        /* storage unavailable */
+      }
+      setSession({ email: "", token: "" });
       setLoginReason("logout");
       setPhase("login");
     }
   };
+  const powerActionRef = useRef(powerAction);
+  powerActionRef.current = powerAction;
 
   // Screen saver: idle timer + Settings preview.
   const screenSaverAfter = settings["screenSaverAfter"] ?? "never";
@@ -953,10 +998,30 @@ export function App() {
     saverPreviewRef.current = v;
   }, [settings]);
 
-  const login = () => {
+  // A successful sign-in (or unlock): remember the account on this
+  // browser, load that account's own desktop, then show it.
+  const enterDesktop = async (signedIn: AccountInfo, token: string) => {
+    try {
+      localStorage.setItem(
+        SESSION_KEY,
+        JSON.stringify({ email: signedIn.email, token }),
+      );
+    } catch {
+      /* storage unavailable */
+    }
+    if (signedIn.email !== sessionEmail || token !== sessionToken) {
+      setSession({ email: signedIn.email, token });
+      await queryClient
+        .fetchQuery({
+          queryKey: ["state", signedIn.email],
+          queryFn: () => api.getState({ token }),
+        })
+        .catch(() => undefined);
+    }
     setPhase("desktop");
     if (windows.length === 0) {
-      setTimeout(() => notify("Welcome back", `Good to see you, ${userName}.`), 600);
+      const first = signedIn.name.split(" ")[0] || signedIn.name;
+      setTimeout(() => notify("Welcome", `Good to see you, ${first}.`), 600);
     }
   };
 
@@ -1024,20 +1089,18 @@ export function App() {
       )}
       {phase === "login" && (
         <LoginScreen
-          userName={userName}
+          accounts={accounts}
+          sessionAccount={account}
+          sessionToken={sessionToken}
+          reason={loginReason}
           now={now}
-          onLogin={login}
+          onEnter={enterDesktop}
           onPower={powerAction}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
-          hasPassword={state.hasPassword}
-          requirePassword={
-            state.hasPassword &&
-            (loginReason === "boot" ||
-              loginReason === "logout" ||
-              (settings["requirePasswordOnWake"] ?? "on") === "on")
+          requirePasswordOnWake={
+            (settings["requirePasswordOnWake"] ?? "on") === "on"
           }
-          showName={(settings["lockShowName"] ?? "on") === "on"}
           clock24={(settings["clock24"] ?? "off") === "on"}
         />
       )}
@@ -1063,7 +1126,7 @@ export function App() {
                 label="Mac-and-chOS HD"
                 selected={selectedDesktop === "hd"}
                 onSelect={() => setSelectedDesktop("hd")}
-                onOpen={() => openApp("finder", { path: HOME })}
+                onOpen={() => openApp("finder", { path: home })}
               >
                 <svg viewBox="0 0 100 100" className="h-12 w-12 drop-shadow-[0_3px_6px_rgba(0,0,0,0.4)]" aria-hidden>
                   <rect x="8" y="26" width="84" height="48" rx="9" fill="#d9dce1" stroke="rgba(0,0,0,0.25)" strokeWidth="1.6" />
@@ -1074,7 +1137,7 @@ export function App() {
                   <circle cx="83" cy="66" r="3" fill="#30d158" />
                 </svg>
               </DesktopIcon>
-              {childrenOf(state.files, `${HOME}/Desktop`).map((f) => (
+              {childrenOf(state.files, `${home}/Desktop`).map((f) => (
                 <DesktopIcon
                   key={f.path}
                   label={f.name}
@@ -1230,7 +1293,7 @@ export function App() {
                         : 1
                     }
                     running={runningApps.has("trash")}
-                    full={childrenOf(state.files, TRASH).length > 0}
+                    full={childrenOf(state.files, trash).length > 0}
                     onHover={() => setDockHover(dockList.length)}
                     onClick={() => openApp("trash")}
                   />
@@ -1273,9 +1336,8 @@ export function App() {
             />
           )}
           {overlay === "siri" && (
-            <SiriPanel
+            <RavenCall
               os={liveOs}
-              userName={userName}
               onClose={() => setOverlay(null)}
               openApp={openApp}
             />
@@ -1317,14 +1379,14 @@ export function App() {
               <MenuItem
                 label="New Folder"
                 onClick={() => {
-                  liveOs.createDir(uniquePath(state.files, `${HOME}/Desktop`, "untitled folder"));
+                  liveOs.createDir(uniquePath(state.files, `${home}/Desktop`, "untitled folder"));
                   setDesktopMenu(null);
                 }}
               />
               <MenuItem
                 label="New Text File"
                 onClick={() => {
-                  liveOs.writeFile(uniquePath(state.files, `${HOME}/Desktop`, "untitled.txt"), "");
+                  liveOs.writeFile(uniquePath(state.files, `${home}/Desktop`, "untitled.txt"), "");
                   setDesktopMenu(null);
                 }}
               />
@@ -1387,13 +1449,14 @@ export function App() {
   );
 }
 
-function windowTitle(app: AppId, path?: string): string {
+function windowTitle(app: AppId, path?: string, userName = ""): string {
   if (app === "finder") return path ? (path === "/" ? "Mac-and-chOS HD" : nameOf(path)) : "Finder";
   if (app === "trash") return "Trash";
   if (app === "textedit") return path ? nameOf(path) : "Untitled";
   if (app === "preview" || app === "quicktime")
     return path ? nameOf(path) : appMeta(app).name;
-  if (app === "terminal") return "brian — zsh";
+  if (app === "terminal")
+    return `${(userName.split(" ")[0] || "user").toLowerCase()} — zsh`;
   return appMeta(app).name;
 }
 
@@ -1414,76 +1477,199 @@ function BootScreen() {
 }
 
 function LoginScreen({
-  userName,
+  accounts,
+  sessionAccount,
+  sessionToken,
+  reason,
   now,
-  onLogin,
+  onEnter,
   onPower,
   isFullscreen,
   onToggleFullscreen,
-  hasPassword,
-  requirePassword,
-  showName,
+  requirePasswordOnWake,
   clock24,
 }: {
-  userName: string;
+  accounts: AccountInfo[];
+  sessionAccount: AccountInfo | null;
+  sessionToken: string;
+  reason: "boot" | "lock" | "logout" | "sleep";
   now: Date;
-  onLogin: () => void;
+  onEnter: (account: AccountInfo, token: string) => Promise<void>;
   onPower: (a: "sleep" | "restart" | "shutdown") => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
-  hasPassword: boolean;
-  requirePassword: boolean;
-  showName: boolean;
+  requirePasswordOnWake: boolean;
   clock24: boolean;
 }) {
+  // Lock/sleep wake returns to the signed-in account; boot and logout
+  // start signed out with nobody preselected — never on the owner's
+  // account by default.
+  const waking = (reason === "lock" || reason === "sleep") && sessionAccount;
+  const [mode, setMode] = useState<"pick" | "password" | "signin" | "create">(
+    waking ? "password" : "pick",
+  );
+  const [selected, setSelected] = useState<AccountInfo | null>(
+    waking ? sessionAccount : null,
+  );
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [verify, setVerify] = useState("");
   const [shake, setShake] = useState(false);
   const [error, setError] = useState("");
-  const [checking, setChecking] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
-  const fail = (message: string) => {
+  const setLoginError = (message: string) => {
     setError(message);
     setPassword("");
     setShake(true);
     setTimeout(() => setShake(false), 450);
-    inputRef.current?.focus();
   };
 
-  const submit = async () => {
-    if (checking) return;
-    if (!requirePassword) {
-      // No password set (or not required after lock): click-to-enter.
-      if (!hasPassword && !password && !shake) {
-        setShake(true);
-        setTimeout(() => setShake(false), 450);
-        return;
+  const needsPassword =
+    Boolean(selected?.hasPassword) &&
+    (reason === "boot" || reason === "logout" || requirePasswordOnWake);
+
+  const finishSignIn = async (accountEmail: string, accountPassword: string) => {
+    const res = await api.signIn({
+      email: accountEmail,
+      password: accountPassword,
+    });
+    if (!res.ok || !res.account) {
+      setLoginError(res.error || "Couldn't sign in. Try again.");
+      return;
+    }
+    setError("");
+    await onEnter(res.account, res.token);
+  };
+
+  const pickAccount = (account: AccountInfo) => {
+    setError("");
+    setPassword("");
+    if (account.hasPassword) {
+      setSelected(account);
+      setMode("password");
+      setTimeout(() => passwordRef.current?.focus(), 60);
+    } else {
+      setBusy(true);
+      void finishSignIn(account.id, "")
+        .catch(() => setLoginError("Couldn't sign in. Try again."))
+        .finally(() => setBusy(false));
+    }
+  };
+
+  const submitPassword = async () => {
+    if (!selected || busy) return;
+    if (!needsPassword) {
+      // Already signed in on this browser (lock screen, password not
+      // required on wake): click-to-enter.
+      setBusy(true);
+      try {
+        await onEnter(selected, sessionToken);
+      } finally {
+        setBusy(false);
       }
-      onLogin();
       return;
     }
     if (!password) {
-      fail("Enter your password.");
+      setLoginError("Enter your password.");
       return;
     }
-    setChecking(true);
+    setBusy(true);
     try {
-      const res = await api.verifyPassword({ password });
-      if (res.ok) {
-        setError("");
-        onLogin();
-      } else {
-        fail("Incorrect password. Try again.");
-      }
+      await finishSignIn(selected.id, password);
     } catch {
-      fail("Couldn't check the password. Try again.");
+      setLoginError("Couldn't check the password. Try again.");
     } finally {
-      setChecking(false);
+      setBusy(false);
     }
   };
 
+  const submitSignIn = async () => {
+    if (busy) return;
+    if (!email.trim()) {
+      setLoginError("Enter your email.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await finishSignIn(email.trim(), password);
+    } catch {
+      setLoginError("Couldn't sign in. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCreate = async () => {
+    if (busy) return;
+    if (!name.trim()) {
+      setLoginError("Enter your name.");
+      return;
+    }
+    if (!email.trim()) {
+      setLoginError("Enter your email.");
+      return;
+    }
+    if (password.length < 4) {
+      setLoginError("Choose a password of at least 4 characters.");
+      return;
+    }
+    if (password !== verify) {
+      setLoginError("Passwords don't match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.createAccount({
+        name: name.trim(),
+        email: email.trim(),
+        password,
+      });
+      if (!res.ok || !res.account) {
+        setLoginError(res.error || "Couldn't create the account. Try again.");
+        return;
+      }
+      setError("");
+      await onEnter(res.account, res.token);
+    } catch {
+      setLoginError("Couldn't create the account. Check the email and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const avatar = (account: AccountInfo, size: number) => {
+    const palettes = [
+      "from-[#6b8f7a] via-[#44634f] to-[#22392f]",
+      "from-[#7a6a53] via-[#57482f] to-[#33291a]",
+      "from-[#5a7d8f] via-[#3d5a6b] to-[#22333d]",
+      "from-[#8f6b5a] via-[#6b4a3d] to-[#3d2a22]",
+      "from-[#6b7a8f] via-[#47576b] to-[#28323d]",
+    ];
+    let hash = 0;
+    for (const ch of account.id) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
+    return (
+      <span
+        aria-hidden
+        className={`flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white shadow-[0_14px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/45 ${palettes[hash % palettes.length]}`}
+        style={{ width: size, height: size, fontSize: size * 0.42 }}
+      >
+        {account.name[0]?.toUpperCase() ?? "?"}
+      </span>
+    );
+  };
+
+  const fieldClass =
+    "h-[38px] w-full rounded-full bg-white/28 px-4 text-center text-[14px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35),inset_0_1px_4px_rgba(0,0,0,0.18)] placeholder-white/75 outline-none backdrop-blur-xl transition focus:bg-white/38 focus:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.5),0_0_0_3px_rgba(255,255,255,0.25)]";
+  const primaryBtn =
+    "h-[38px] w-full rounded-full bg-white/90 text-[14px] font-semibold text-black shadow-[0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl transition hover:bg-white active:scale-[0.98] disabled:opacity-50";
+  const ghostBtn =
+    "rounded-full bg-white/20 px-4 py-2 text-[13px] font-medium text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl transition hover:bg-white/32 active:scale-[0.98] disabled:opacity-50";
+
   return (
-    <div className="absolute inset-0 flex flex-col items-center text-white">
+    <div className="absolute inset-0 flex flex-col items-center overflow-y-auto text-white">
       <div className="absolute inset-0 bg-black/18 backdrop-blur-[3px]" />
       <button
         type="button"
@@ -1494,7 +1680,7 @@ function LoginScreen({
       >
         {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
       </button>
-      <div className="relative mt-[8vh] text-center [text-shadow:0_2px_18px_rgba(0,0,0,0.45)]">
+      <div className="relative mt-[6vh] shrink-0 text-center [text-shadow:0_2px_18px_rgba(0,0,0,0.45)]">
         <p className="text-[21px] font-semibold tracking-tight">
           {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
         </p>
@@ -1508,70 +1694,293 @@ function LoginScreen({
             .replace(/\s?[AP]M/i, "")}
         </p>
       </div>
-      <div className="relative mt-auto flex flex-col items-center pb-[10vh]">
-        <button
-          type="button"
-          aria-label={`Log in as ${userName}`}
-          onClick={() => {
-            if (requirePassword) inputRef.current?.focus();
-            else onLogin();
-          }}
-          className="flex h-[96px] w-[96px] items-center justify-center rounded-full bg-gradient-to-br from-[#6b8f7a] via-[#44634f] to-[#22392f] text-4xl font-semibold shadow-[0_14px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/45 transition hover:scale-[1.04] active:scale-[0.98]"
-        >
-          {userName[0]?.toUpperCase() ?? "B"}
-        </button>
-        {showName && (
-          <p className="mb-3.5 mt-3.5 text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">{userName}</p>
+
+      <div className="relative mt-auto flex w-full flex-col items-center px-4 pb-[6vh] pt-6">
+        {mode === "pick" && (
+          <>
+            <p className="text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
+              Who's using this Mac?
+            </p>
+            <p className="mb-5 mt-1 max-w-md text-center text-[13px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
+              Nobody is signed in. Pick your account, or sign in with your
+              own email.
+            </p>
+            <div className="flex max-w-2xl flex-wrap items-start justify-center gap-5">
+              {accounts.map((account) => (
+                <button
+                  key={account.id}
+                  type="button"
+                  aria-label={`Sign in as ${account.name}`}
+                  disabled={busy}
+                  onClick={() => pickAccount(account)}
+                  className="group flex w-32 flex-col items-center gap-2 disabled:opacity-50"
+                >
+                  <span className="transition group-hover:scale-[1.04] group-active:scale-[0.98]">
+                    {avatar(account, 84)}
+                  </span>
+                  <span className="max-w-full truncate text-[15px] font-semibold [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
+                    {account.name}
+                  </span>
+
+                </button>
+              ))}
+            </div>
+            {error && (
+              <p role="alert" className="mt-4 px-8 text-center text-[12.5px] font-medium text-white drop-shadow">
+                {error}
+              </p>
+            )}
+            <div className="mt-7 flex flex-wrap justify-center gap-2.5">
+              <button
+                type="button"
+                className={ghostBtn}
+                onClick={() => {
+                  setError("");
+                  setMode("signin");
+                }}
+              >
+                Sign in with your email
+              </button>
+              <button
+                type="button"
+                className={ghostBtn}
+                onClick={() => {
+                  setError("");
+                  setMode("create");
+                }}
+              >
+                Create account
+              </button>
+            </div>
+          </>
         )}
-        <form
-          className={`flex items-center gap-2 ${shake ? "mac-shake" : ""} ${showName ? "" : "mt-3"}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
-          <input
-            {...FIELDS.verifyPassword.password}
-            ref={inputRef}
-            aria-label="Password"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              setError("");
+
+        {mode === "password" && selected && (
+          <>
+            <button
+              type="button"
+              aria-label={`Log in as ${selected.name}`}
+              disabled={busy}
+              onClick={() => {
+                if (needsPassword) passwordRef.current?.focus();
+                else void submitPassword();
+              }}
+              className="transition hover:scale-[1.04] active:scale-[0.98] disabled:opacity-50"
+            >
+              {avatar(selected, 96)}
+            </button>
+            <p className="mt-3.5 text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
+              {selected.name}
+            </p>
+            <div className="mb-3.5" />
+            {needsPassword ? (
+              <form
+                className={`flex w-[280px] max-w-[86vw] items-center gap-2 ${shake ? "mac-shake" : ""}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitPassword();
+                }}
+              >
+                <input
+                  {...FIELDS.signIn.password}
+                  ref={passwordRef}
+                  aria-label="Password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="Enter Password"
+                  autoFocus
+                  className={fieldClass}
+                />
+                <button
+                  type="submit"
+                  aria-label="Log in"
+                  disabled={busy}
+                  className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-white/28 text-[17px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)] backdrop-blur-xl transition hover:bg-white/42 active:scale-95 disabled:opacity-50"
+                >
+                  {busy ? "…" : "→"}
+                </button>
+              </form>
+            ) : (
+              <p className="text-[12.5px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
+                Click your picture to enter.
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="mt-2.5 px-8 text-center text-[12.5px] font-medium text-white drop-shadow">
+                {error}
+              </p>
+            )}
+            <button
+              type="button"
+              className="mt-4 text-[13px] font-medium text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
+              onClick={() => {
+                setError("");
+                setPassword("");
+                setSelected(null);
+                setMode("pick");
+              }}
+            >
+              Switch account
+            </button>
+          </>
+        )}
+
+        {(mode === "signin" || mode === "create") && (
+          <form
+            className={`flex w-[300px] max-w-[88vw] flex-col gap-2.5 ${shake ? "mac-shake" : ""}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void (mode === "signin" ? submitSignIn() : submitCreate());
             }}
-            placeholder="Enter Password"
-            autoFocus
-            className="h-[34px] w-[208px] rounded-full bg-white/28 px-4 text-center text-[14px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35),inset_0_1px_4px_rgba(0,0,0,0.18)] placeholder-white/75 outline-none backdrop-blur-xl transition focus:bg-white/38 focus:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.5),0_0_0_3px_rgba(255,255,255,0.25)]"
-          />
-          <button
-            type="submit"
-            aria-label="Log in"
-            disabled={checking}
-            className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-white/28 text-[17px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)] backdrop-blur-xl transition hover:bg-white/42 active:scale-95 disabled:opacity-50"
           >
-            {checking ? "…" : "→"}
-          </button>
-        </form>
-        {error ? (
-          <p role="alert" className="mt-2.5 px-8 text-center text-[12.5px] font-medium text-white drop-shadow">
-            {error}
-          </p>
-        ) : (
-          <p className="mt-2.5 px-8 text-center text-[12px] text-white/75 drop-shadow">
-            {requirePassword
-              ? "Enter your password to log in."
-              : hasPassword
-                ? "Click your picture to unlock."
-                : "No password set — click your picture, or type anything and press Enter."}
-          </p>
+            <p className="mb-1 text-center text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
+              {mode === "signin" ? "Sign in" : "Create account"}
+            </p>
+            {mode === "create" && (
+              <input
+                {...FIELDS.createAccount.name}
+                aria-label="Your name"
+                autoComplete="name"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setError("");
+                }}
+                placeholder="Your name"
+                autoFocus
+                className={fieldClass}
+              />
+            )}
+            {mode === "signin" ? (
+              <>
+                <input
+                  {...FIELDS.signIn.email}
+                  aria-label="Email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="Email"
+                  autoFocus
+                  className={fieldClass}
+                />
+                <input
+                  {...FIELDS.signIn.password}
+                  aria-label="Password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="Password"
+                  className={fieldClass}
+                />
+              </>
+            ) : (
+              <>
+                <input
+                  {...FIELDS.createAccount.email}
+                  aria-label="Email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="Email"
+                  className={fieldClass}
+                />
+                <input
+                  {...FIELDS.createAccount.password}
+                  aria-label="Password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="Password"
+                  className={fieldClass}
+                />
+              </>
+            )}
+            {mode === "create" && (
+              <input
+                {...FIELDS.createAccount.password}
+                aria-label="Verify password"
+                type="password"
+                autoComplete="new-password"
+                value={verify}
+                onChange={(e) => {
+                  setVerify(e.target.value);
+                  setError("");
+                }}
+                placeholder="Verify password"
+                className={fieldClass}
+              />
+            )}
+            {error && (
+              <p role="alert" className="text-center text-[12.5px] font-medium text-white drop-shadow">
+                {error}
+              </p>
+            )}
+            <button type="submit" disabled={busy} className={primaryBtn}>
+              {busy
+                ? "…"
+                : mode === "signin"
+                  ? "Sign In"
+                  : "Create Account"}
+            </button>
+            {mode === "create" && (
+              <p className="text-center text-[11.5px] leading-snug text-white/65 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
+                Your account lives on this Mac-and-chOS desktop with its own
+                files and settings. It isn't your Apple ID or Google
+                account, and no email is sent.
+              </p>
+            )}
+            <div className="mt-1 flex items-center justify-center gap-5 text-[13px] font-medium">
+              <button
+                type="button"
+                className="text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
+                onClick={() => {
+                  setError("");
+                  setMode(mode === "signin" ? "create" : "signin");
+                }}
+              >
+                {mode === "signin" ? "Create account" : "Sign in instead"}
+              </button>
+              <button
+                type="button"
+                className="text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
+                onClick={() => {
+                  setError("");
+                  setMode("pick");
+                }}
+              >
+                All accounts
+              </button>
+            </div>
+          </form>
         )}
-        <p className="mt-2 max-w-md px-8 text-center text-[11px] leading-snug text-white/48 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
+
+        <p className="mt-6 max-w-md px-8 text-center text-[11px] leading-snug text-white/48 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
           Mac-and-chOS runs in your browser — not a real Mac, so native
-          Mac apps can't run here. Everything you make is saved.
+          Mac apps can't run here. Each account's files and settings are
+          its own.
         </p>
-        <div className="mt-12 flex gap-11 text-[12px] font-medium">
+        <div className="mt-8 flex gap-11 text-[12px] font-medium">
           {(
             [
               ["sleep", "Sleep"],
@@ -1798,6 +2207,8 @@ function AppContent({ os, win, close }: { os: OS; win: WinState; close: () => vo
       return <PhotosApp {...props} />;
     case "spotify":
       return <SpotifyApp {...props} />;
+    case "muse":
+      return <MuseApp {...props} />;
     case "terminal":
       return <TerminalApp {...props} />;
     case "textedit":
@@ -1922,8 +2333,8 @@ function buildMenuItems(
     case "File":
       return [
         { label: "New Window", shortcut: "⌘N", action: () => ctx.openApp(ctx.activeApp, { forceNew: true }) },
-        { label: "New Finder Window", action: () => ctx.openApp("finder", { path: HOME, forceNew: true }) },
-        { label: "New Folder on Desktop", action: () => ctx.os.createDir(uniquePath(ctx.os.files, `${HOME}/Desktop`, "untitled folder")) },
+        { label: "New Finder Window", action: () => ctx.openApp("finder", { path: ctx.os.home, forceNew: true }) },
+        { label: "New Folder on Desktop", action: () => ctx.os.createDir(uniquePath(ctx.os.files, `${ctx.os.home}/Desktop`, "untitled folder")) },
         { separator: true, label: "" },
         { label: "Open Spotlight", shortcut: "⌘Space", action: () => ctx.setOverlay("spotlight") },
         { separator: true, label: "" },
@@ -1943,7 +2354,7 @@ function buildMenuItems(
       return [
         { label: "Mission Control", shortcut: "F3", action: () => ctx.setOverlay("mission") },
         { label: "Launchpad", action: () => ctx.setOverlay("launchpad") },
-        { label: "Siri", action: () => ctx.setOverlay("siri") },
+        { label: "Siri — Call Raven", action: () => ctx.setOverlay("siri") },
         { label: "Spotlight Search", shortcut: "⌘Space", action: () => ctx.setOverlay("spotlight") },
         { label: "Control Center", action: () => ctx.setOverlay("control") },
         { label: "Notification Center", action: () => ctx.setOverlay("notifications") },
@@ -1963,8 +2374,8 @@ function buildMenuItems(
       ];
     case "Help":
       return [
-        { label: "Welcome to Mac-and-chOS", action: () => ctx.os.openFile(`${HOME}/Desktop/Welcome.txt`) },
-        { label: "Keyboard Shortcuts", action: () => ctx.os.openFile(`${HOME}/Documents/Keyboard Shortcuts.txt`) },
+        { label: "Welcome to Mac-and-chOS", action: () => ctx.os.openFile(`${ctx.os.home}/Desktop/Welcome.txt`) },
+        { label: "Keyboard Shortcuts", action: () => ctx.os.openFile(`${ctx.os.home}/Documents/Keyboard Shortcuts.txt`) },
         { separator: true, label: "" },
         { label: "About Mac-and-chOS", action: () => ctx.openApp("settings", { pane: "general" }) },
       ];
@@ -2124,8 +2535,8 @@ function MenuBar({
       )}
       <button
         type="button"
-        aria-label="Siri"
-        title="Siri"
+        aria-label="Siri — call Raven"
+        title="Siri — call Raven (no video)"
         onClick={(e) => {
           e.stopPropagation();
           onSiri();
@@ -3006,278 +3417,6 @@ function MissionControl({
             ))}
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-// ---------------- Siri ----------------
-
-function SiriPanel({
-  os,
-  userName,
-  onClose,
-  openApp,
-}: {
-  os: OS;
-  userName: string;
-  onClose: () => void;
-  openApp: (app: AppId, opts?: { path?: string; pane?: string }) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [reply, setReply] = useState(
-    `Hi ${userName}. Ask me to open an app, check the weather, set a reminder, or search the web.`,
-  );
-  const [listening, setListening] = useState(false);
-
-  const answer = (text: string) => {
-    setReply(text);
-    try {
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.rate = 1.02;
-      window.speechSynthesis?.cancel();
-      window.speechSynthesis?.speak(utter);
-    } catch {
-      /* speech is optional */
-    }
-  };
-
-  const run = (raw: string) => {
-    const q = raw.trim();
-    if (!q) return;
-    const lower = q.toLowerCase();
-
-    const openMatch = lower.match(/^(?:open|launch|start)\s+(.+)$/);
-    if (openMatch) {
-      const name = openMatch[1]!.replace(/\s+app$/, "");
-      const app = APPS.find(
-        (a) =>
-          a.name.toLowerCase() === name ||
-          a.id === name.replace(/\s+/g, "") ||
-          a.name.toLowerCase().includes(name),
-      );
-      const mirrored = !app
-        ? os.mirroredApps.find(
-            (a) => a.name.toLowerCase() === name || a.name.toLowerCase().includes(name),
-          )
-        : undefined;
-      if (mirrored) {
-        answer(`Opening ${mirrored.name}, mirrored from your Mac.`);
-        setTimeout(() => {
-          os.openMirroredApp(mirrored);
-          onClose();
-        }, 450);
-        return;
-      }
-      if (app) {
-        answer(`Opening ${app.name}.`);
-        setTimeout(() => {
-          openApp(app.id);
-          onClose();
-        }, 450);
-        return;
-      }
-      answer(`I couldn't find an app called “${name}”.`);
-      return;
-    }
-    if (lower.includes("weather")) {
-      answer("Here's the weather for Fairbanks.");
-      setTimeout(() => {
-        openApp("weather");
-        onClose();
-      }, 450);
-      return;
-    }
-    if (lower.includes("what time") || lower === "time") {
-      answer(
-        `It's ${new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.`,
-      );
-      return;
-    }
-    if (lower.includes("what day") || lower.includes("date") || lower.includes("today")) {
-      answer(
-        `Today is ${new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}.`,
-      );
-      return;
-    }
-    const remind = lower.match(/remind me to\s+(.+)/);
-    if (remind) {
-      const title = remind[1]!.replace(/\.$/, "");
-      try {
-        const rawStore = os.settings["app.reminders.v1"];
-        const store = rawStore
-          ? (JSON.parse(rawStore) as { lists: unknown[]; items: unknown[] })
-          : {
-              lists: [{ id: "reminders", name: "Reminders", color: "#ff9f0a" }],
-              items: [],
-            };
-        store.items = [
-          ...(store.items as unknown[]),
-          {
-            id: `${Date.now()}`,
-            listId: "reminders",
-            title: title[0]!.toUpperCase() + title.slice(1),
-            notes: "Added by Siri",
-            due: new Date().toISOString().slice(0, 10),
-            flagged: false,
-            done: false,
-            created: new Date().toISOString(),
-          },
-        ];
-        os.setSetting("app.reminders.v1", JSON.stringify(store));
-        answer(`OK, I'll remind you to ${title}. It's in Reminders, due today.`);
-      } catch {
-        answer("I couldn't save that reminder.");
-      }
-      return;
-    }
-    if (lower.includes("dark mode")) {
-      os.setSetting("appearance", "dark");
-      answer("Dark Mode is on.");
-      return;
-    }
-    if (lower.includes("light mode")) {
-      os.setSetting("appearance", "light");
-      answer("Light Mode is on.");
-      return;
-    }
-    if (lower.includes("lock")) {
-      answer("Locking your Mac.");
-      setTimeout(() => os.lockScreen(), 500);
-      return;
-    }
-    if (lower.includes("music") || lower.includes("play")) {
-      answer("Opening Spotify.");
-      setTimeout(() => {
-        openApp("spotify");
-        onClose();
-      }, 450);
-      return;
-    }
-    if (lower.includes("joke")) {
-      answer(
-        "I would tell you a joke about UDP, but you might not get it — and I wouldn't know if you did.",
-      );
-      return;
-    }
-    if (lower.includes("who are you") || lower.includes("your name")) {
-      answer("I'm Siri, running inside Mac-and-chOS. I can open apps and get things done on this desktop.");
-      return;
-    }
-    if (lower.includes("help") || lower.includes("what can you do")) {
-      answer(
-        "Try: “Open Chess”, “What's the weather?”, “Remind me to call home”, “Turn on Dark Mode”, “Lock my Mac”, or ask me to search for anything.",
-      );
-      return;
-    }
-    const search = lower.match(/^(?:search(?: for)?|google|look up)\s+(.+)$/);
-    const term = search ? search[1]! : q;
-    answer(`Searching the web for “${term}”.`);
-    setTimeout(() => {
-      openApp("safari");
-      onClose();
-    }, 450);
-  };
-
-  const listen = () => {
-    const Recognition =
-      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
-        .SpeechRecognition ??
-      (window as unknown as { webkitSpeechRecognition?: unknown })
-        .webkitSpeechRecognition;
-    if (!Recognition) {
-      setReply("Voice input isn't available in this browser — type your request instead.");
-      return;
-    }
-    try {
-      const rec = new (Recognition as new () => {
-        lang: string;
-        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onend: (() => void) | null;
-        onerror: (() => void) | null;
-        start: () => void;
-      })();
-      rec.lang = "en-US";
-      setListening(true);
-      rec.onresult = (e) => {
-        const transcript = e.results[0]?.[0]?.transcript ?? "";
-        setQuery(transcript);
-        run(transcript);
-      };
-      rec.onend = () => setListening(false);
-      rec.onerror = () => {
-        setListening(false);
-        setReply("I didn't catch that. Try typing instead.");
-      };
-      rec.start();
-    } catch {
-      setListening(false);
-    }
-  };
-
-  return (
-    <div className="absolute inset-0 z-[185]" onClick={onClose} role="dialog" aria-label="Siri">
-      <div
-        className="mac-menu mac-spotlight absolute right-3 top-[37px] w-[min(380px,92vw)] !rounded-[24px] p-5"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-3">
-          <span
-            aria-hidden
-            className={`block h-11 w-11 shrink-0 rounded-full shadow-lg ${listening ? "animate-pulse" : ""}`}
-            style={{
-              background:
-                "conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
-            }}
-          />
-          <p className="text-[17px] font-semibold">
-            {listening ? "Listening…" : "How can I help?"}
-          </p>
-        </div>
-        <p className="mt-3 leading-relaxed" role="status">
-          {reply}
-        </p>
-        <form
-          className="mt-4 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            run(query);
-            setQuery("");
-          }}
-        >
-          <input
-            aria-label="Ask Siri"
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask Siri…"
-            className="mac-searchfield h-[34px] min-w-0 flex-1 px-3 placeholder:text-[var(--win-dim)]"
-          />
-          <button
-            type="button"
-            aria-label="Speak to Siri"
-            onClick={listen}
-            className={`flex h-[34px] w-[38px] shrink-0 items-center justify-center rounded-full text-white ${
-              listening ? "bg-[#ff3b30]" : "bg-[var(--accent)] hover:brightness-110"
-            }`}
-          >
-            <Mic size={16} />
-          </button>
-        </form>
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {["Open Chess", "What's the weather?", "Remind me to stretch", "Tell me a joke"].map(
-            (suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                className="mac-btn px-2.5 py-1 text-[12px] font-medium"
-                onClick={() => run(suggestion)}
-              >
-                {suggestion}
-              </button>
-            ),
-          )}
-        </div>
       </div>
     </div>
   );

@@ -6,35 +6,35 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Accessibility,
-  BatteryFull,
-  Bell,
-  Bluetooth,
-  ChevronRight,
-  Clock3,
-  Contrast,
-  Globe,
-  Image as ImageIcon,
-  Info,
-  LayoutGrid,
-  Lock,
-  Monitor,
-  Moon,
-  Search,
-  Shield,
-  SlidersHorizontal,
-  Sparkles,
-  Sun,
-  User,
-  Users,
-  Volume2,
-  Wifi,
+Accessibility,
+BatteryFull,
+Bell,
+Bluetooth,
+ChevronRight,
+Clock3,
+Contrast,
+Globe,
+Image as ImageIcon,
+Info,
+LayoutGrid,
+Lock,
+Monitor,
+Moon,
+Search,
+Shield,
+SlidersHorizontal,
+Sparkles,
+Sun,
+User,
+Users,
+Volume2,
+Wifi,
 } from "lucide-react";
 import { api } from "./api";
 import { actionFields } from "./shims";
+import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, type AppProps } from "./os";
 
 const FIELDS = actionFields();
-import { ACCOUNT_EMAIL, ACCENTS, AppleLogo, WALLPAPERS, fmtSize, type AppProps } from "./os";
 
 interface PaneDef {
   id: string;
@@ -106,12 +106,12 @@ export function SettingsApp({ os, win }: AppProps) {
             }`}
           >
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#5a7d6a] to-[#2e4a3e] text-lg font-semibold text-white">
-              {os.userName[0]?.toUpperCase() ?? "B"}
+              {os.userName[0]?.toUpperCase() ?? "?"}
             </span>
             <span className="min-w-0">
               <span className="block truncate font-semibold">{os.userName}</span>
               <span className={`block truncate text-[11px] ${pane === "account" ? "text-white/80" : "text-[var(--win-dim)]"}`}>
-                {ACCOUNT_EMAIL}
+                {os.accountEmail}
               </span>
             </span>
           </button>
@@ -700,17 +700,18 @@ function PaneBody({
 }
 
 function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) => void }) {
+  const queryClient = useQueryClient();
   const [nameDraft, setNameDraft] = useState(os.userName);
   const [nameError, setNameError] = useState("");
   return (
     <>
       <div className="mb-5 flex items-center gap-4 px-1">
         <span className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#5a7d6a] to-[#2e4a3e] text-3xl font-semibold text-white">
-          {os.userName[0]?.toUpperCase() ?? "B"}
+          {os.userName[0]?.toUpperCase() ?? "?"}
         </span>
         <div>
           <p className="text-lg font-bold">{os.userName}</p>
-          <p className="text-[var(--win-dim)]">{ACCOUNT_EMAIL} · Mac-and-chOS account · Administrator</p>
+          <p className="text-[var(--win-dim)]">{os.accountEmail} · Mac-and-chOS account · {os.isOwner ? "Administrator" : "Standard"}</p>
         </div>
       </div>
       <Group title="Name">
@@ -723,11 +724,15 @@ function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) =
               return;
             }
             setNameError("");
-            os.setSetting("userName", nameDraft.trim());
-            os.notify("System Settings", "Name updated.");
+            void api
+              .renameAccount({ token: os.sessionToken, name: nameDraft.trim() })
+              .then(() => queryClient.invalidateQueries({ queryKey: ["state"] }))
+              .then(() => os.notify("System Settings", "Name updated."))
+              .catch(() => setNameError("Couldn't save the name. Try again."));
           }}
         >
           <input
+            {...FIELDS.renameAccount.name}
             aria-label="Full name"
             value={nameDraft}
             onChange={(e) => setNameDraft(e.target.value)}
@@ -742,7 +747,7 @@ function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) =
       <Group>
         <Row
           label="Account type"
-          sub="Mac-and-chOS account — display identity only, not signed in to Apple or Google"
+          sub="Your own account on this Mac-and-chOS desktop — not signed in to Apple or Google"
         />
         <Row label="Sign-In & Security" sub={os.hasPassword ? "Password is set" : "No password set"} onClick={() => goPane("users")} />
         <Row label="Users & Groups" onClick={() => goPane("users")} />
@@ -771,7 +776,7 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
             ["System", "Mac-and-chOS — Golden Gate-style desktop, in your browser"],
             ["Serial number", "C02BROWSERVM"],
             ["Startup disk", "Mac-and-chOS HD"],
-            ["Account", `${os.userName} (${ACCOUNT_EMAIL})`],
+            ["Account", `${os.userName} (${os.accountEmail})`],
           ] as Array<[string, string]>
         ).map(([k, v]) => (
           <Row key={k} label={k}>
@@ -912,7 +917,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
     }
     setBusy(true);
     try {
-      const res = await api.setPassword({ currentPassword: current, newPassword: next });
+      const res = await api.setPassword({ token: os.sessionToken, currentPassword: current, newPassword: next });
       if (!res.ok) {
         setError(res.error || "Couldn't set the password.");
         return;
@@ -938,7 +943,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
     setError("");
     setBusy(true);
     try {
-      const res = await api.removePassword({ currentPassword: current });
+      const res = await api.removePassword({ token: os.sessionToken, currentPassword: current });
       if (!res.ok) {
         setError(res.error || "Couldn't remove the password.");
         return;
@@ -961,11 +966,11 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
     <>
       <div className="mb-5 flex items-center gap-4 px-1">
         <span className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#5a7d6a] to-[#2e4a3e] text-3xl font-semibold text-white">
-          {os.userName[0]?.toUpperCase() ?? "B"}
+          {os.userName[0]?.toUpperCase() ?? "?"}
         </span>
         <div>
           <p className="text-lg font-bold">{os.userName}</p>
-          <p className="text-[var(--win-dim)]">Admin · {ACCOUNT_EMAIL} · /Users/brian</p>
+          <p className="text-[var(--win-dim)]">{os.isOwner ? "Administrator" : "Standard"} · {os.accountEmail} · {os.home}</p>
           <p className="text-[var(--win-dim)]">
             {os.hasPassword ? "Password is set" : "No password set"}
           </p>
@@ -1084,6 +1089,34 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
           </div>
         </Group>
       )}
+
+      <Group title="Accounts on This Mac">
+        {os.accounts.map((account) => (
+          <Row
+            key={account.email}
+            label={account.name}
+            sub={`${account.email}${account.isOwner ? " · Administrator" : ""}`}
+          >
+            {account.email === os.accountEmail && (
+              <span className="text-[var(--win-dim)]">Signed in</span>
+            )}
+          </Row>
+        ))}
+        <div className="p-4">
+          <p className="mb-3 leading-relaxed text-[var(--win-dim)]">
+            Each person signs in with their own email and gets their own
+            files and settings. Signing out leaves this Mac at the login
+            screen with nobody signed in.
+          </p>
+          <button
+            type="button"
+            onClick={() => os.signOut()}
+            className="rounded-md bg-black/10 px-4 py-1.5 font-medium dark:bg-white/10"
+          >
+            Sign Out {os.userName}…
+          </button>
+        </div>
+      </Group>
     </>
   );
 }

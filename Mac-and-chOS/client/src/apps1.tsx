@@ -39,8 +39,6 @@ downloadSyncScript,
 makeMirroredApp,
 parseAppsImport,
 FileGlyph,
-HOME,
-TRASH,
 childrenOf,
 fileAt,
 fmtSize,
@@ -258,7 +256,7 @@ interface MenuState {
 }
 
 export function FinderApp({ os, win }: AppProps) {
-  const start = win.payloadPath ?? (win.app === "trash" ? TRASH : HOME);
+  const start = win.payloadPath ?? (win.app === "trash" ? `${os.home}/.Trash` : os.home);
   const [cwd, setCwd] = useState(start);
   const [history, setHistory] = useState<string[]>([start]);
   const [histIdx, setHistIdx] = useState(0);
@@ -289,9 +287,9 @@ export function FinderApp({ os, win }: AppProps) {
   const isApps = cwd === "/Applications";
   const items = useMemo(() => {
     const all = childrenOf(os.files, cwd).filter(
-      (f) => f.name !== ".Trash" || cwd === HOME,
+      (f) => f.name !== ".Trash" || cwd === os.home,
     );
-    const visible = cwd === HOME ? all.filter((f) => f.name !== ".Trash") : all;
+    const visible = cwd === os.home ? all.filter((f) => f.name !== ".Trash") : all;
     if (!query.trim()) return visible;
     const q = query.toLowerCase();
     return os.files.filter(
@@ -335,15 +333,15 @@ export function FinderApp({ os, win }: AppProps) {
   };
 
   const sidebar: Array<{ label: string; path: string; icon: ReactNode }> = [
-    { label: os.userName, path: HOME, icon: <House size={16} strokeWidth={1.9} /> },
-    { label: "Desktop", path: `${HOME}/Desktop`, icon: <Monitor size={16} strokeWidth={1.9} /> },
-    { label: "Documents", path: `${HOME}/Documents`, icon: <FileText size={16} strokeWidth={1.9} /> },
-    { label: "Downloads", path: `${HOME}/Downloads`, icon: <ArrowDownCircle size={16} strokeWidth={1.9} /> },
-    { label: "Pictures", path: `${HOME}/Pictures`, icon: <ImageIcon size={16} strokeWidth={1.9} /> },
-    { label: "Music", path: `${HOME}/Music`, icon: <Music size={16} strokeWidth={1.9} /> },
-    { label: "Notes", path: `${HOME}/Notes`, icon: <NotebookPen size={16} strokeWidth={1.9} /> },
+    { label: os.userName, path: os.home, icon: <House size={16} strokeWidth={1.9} /> },
+    { label: "Desktop", path: `${os.home}/Desktop`, icon: <Monitor size={16} strokeWidth={1.9} /> },
+    { label: "Documents", path: `${os.home}/Documents`, icon: <FileText size={16} strokeWidth={1.9} /> },
+    { label: "Downloads", path: `${os.home}/Downloads`, icon: <ArrowDownCircle size={16} strokeWidth={1.9} /> },
+    { label: "Pictures", path: `${os.home}/Pictures`, icon: <ImageIcon size={16} strokeWidth={1.9} /> },
+    { label: "Music", path: `${os.home}/Music`, icon: <Music size={16} strokeWidth={1.9} /> },
+    { label: "Notes", path: `${os.home}/Notes`, icon: <NotebookPen size={16} strokeWidth={1.9} /> },
     { label: "Applications", path: "/Applications", icon: <LayoutGrid size={16} strokeWidth={1.9} /> },
-    { label: "Trash", path: TRASH, icon: <Trash2 size={16} strokeWidth={1.9} /> },
+    { label: "Trash", path: `${os.home}/.Trash`, icon: <Trash2 size={16} strokeWidth={1.9} /> },
   ];
 
   const onItemContext = (e: MouseEvent, f: VFile) => {
@@ -353,7 +351,7 @@ export function FinderApp({ os, win }: AppProps) {
     setMenu({ x: e.clientX, y: e.clientY, file: f });
   };
 
-  const inTrash = cwd === TRASH;
+  const inTrash = cwd === `${os.home}/.Trash`;
   const totalSize = os.files.reduce((s, f) => s + f.size, 0);
 
   return (
@@ -403,8 +401,8 @@ export function FinderApp({ os, win }: AppProps) {
             <ChevronRight size={18} />
           </ToolbarBtn>
           <span className="min-w-0 flex-1 truncate px-1 font-semibold">
-            {cwd === "/" ? "Mac-and-chOS HD" : cwd === TRASH ? "Trash" : nameOf(cwd)}
-            <span className="ml-2 hidden font-normal text-[var(--win-dim)] md:inline">{prettyPath(cwd)}</span>
+            {cwd === "/" ? "Mac-and-chOS HD" : cwd === `${os.home}/.Trash` ? "Trash" : nameOf(cwd)}
+            <span className="ml-2 hidden font-normal text-[var(--win-dim)] md:inline">{prettyPath(cwd, os.home)}</span>
           </span>
           {!isApps && !inTrash && (
             <>
@@ -627,12 +625,12 @@ className="flex cursor-default flex-col items-center gap-1.5 rounded-lg p-2"
             }}
           />
           <div className="my-1 h-px bg-black/10 dark:bg-white/15" />
-          {parentOf(menu.file.path) === TRASH ? (
+          {parentOf(menu.file.path) === `${os.home}/.Trash` ? (
             <>
               <MenuItem
                 label="Put Back"
                 onClick={() => {
-                  os.movePath(menu.file.path, uniquePath(os.files, HOME, menu.file.name));
+                  os.movePath(menu.file.path, uniquePath(os.files, os.home, menu.file.name));
                   setMenu(null);
                 }}
               />
@@ -708,7 +706,8 @@ const HELP = `Available commands:
   exit                close this window`;
 
 export function TerminalApp({ os, close }: AppProps) {
-  const [cwd, setCwd] = useState(HOME);
+  const shortName = (os.userName.split(" ")[0] || "user").toLowerCase();
+  const [cwd, setCwd] = useState(os.home);
   const [lines, setLines] = useState<string[]>([
     `Last login: ${new Date().toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} on ttys000`,
     "Type `help` to see what this shell can do.",
@@ -724,8 +723,8 @@ export function TerminalApp({ os, close }: AppProps) {
   }, [lines]);
 
   const resolve = (p: string): string => {
-    if (!p || p === "~") return HOME;
-    let abs = p.startsWith("~/") ? HOME + p.slice(1) : p.startsWith("/") ? p : joinPath(cwd, p);
+    if (!p || p === "~") return os.home;
+    let abs = p.startsWith("~/") ? os.home + p.slice(1) : p.startsWith("/") ? p : joinPath(cwd, p);
     const parts: string[] = [];
     for (const seg of abs.split("/")) {
       if (!seg || seg === ".") continue;
@@ -738,7 +737,7 @@ export function TerminalApp({ os, close }: AppProps) {
 
   const run = (raw: string) => {
     const cmdLine = raw.trim();
-    const prompt = `brian@Brians-Mac-and-chOS ${cwd === HOME ? "~" : nameOf(cwd)} % ${raw}`;
+    const prompt = `brian@Brians-Mac-and-chOS ${cwd === os.home ? "~" : nameOf(cwd)} % ${raw}`;
     if (!cmdLine) {
       setLines((l) => [...l, prompt]);
       return;
@@ -766,7 +765,7 @@ export function TerminalApp({ os, close }: AppProps) {
         out.push(cwd);
         break;
       case "whoami":
-        out.push("brian");
+        out.push(shortName);
         break;
       case "hostname":
         out.push("Brians-Mac-and-chOS.local");
@@ -793,7 +792,7 @@ export function TerminalApp({ os, close }: AppProps) {
       }
       case "neofetch":
         out.push(
-          "                    'c.          brian@Brians-Mac-and-chOS",
+          `                    'c.          ${shortName}@Mac-and-chOS`,
           "                 ,xNMM.          ------------------------",
           "               .OMMMMo           OS: macOS 15.2 arm64",
           "               OMMM0,            Host: Mac-and-chOS (browser)",
@@ -841,7 +840,7 @@ export function TerminalApp({ os, close }: AppProps) {
             out.push(`total ${kids.length}`);
             kids.forEach((k) =>
               out.push(
-                `${k.kind === "dir" ? "drwxr-xr-x" : "-rw-r--r--"}  1 brian  staff  ${String(k.size).padStart(7)} ${new Date(k.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${k.name}`,
+                `${k.kind === "dir" ? "drwxr-xr-x" : "-rw-r--r--"}  1 ${shortName}  staff  ${String(k.size).padStart(7)} ${new Date(k.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${k.name}`,
               ),
             );
           } else if (kids.length) {
@@ -893,7 +892,7 @@ export function TerminalApp({ os, close }: AppProps) {
           if (!node) out.push(`rm: ${target}: No such file or directory`);
           else if (node.kind === "dir" && !rest.some((a) => a.includes("r")))
             out.push(`rm: ${target}: is a directory`);
-          else if (p === HOME || p === "/") out.push("rm: nice try.");
+          else if (p === os.home || p === "/") out.push("rm: nice try.");
           else os.deletePath(p);
         }
         break;
@@ -934,7 +933,7 @@ export function TerminalApp({ os, close }: AppProps) {
         break;
       }
       case "sudo":
-        out.push("brian is not in the sudoers file. This incident will be reported.");
+        out.push(`${shortName} is not in the sudoers file. This incident will be reported.`);
         break;
       default:
         out.push(`zsh: command not found: ${cmd}`);
@@ -998,7 +997,7 @@ export function TerminalApp({ os, close }: AppProps) {
         ))}
         <div className="flex items-baseline gap-1.5">
           <span className="shrink-0 text-[#7ee787]">
-            brian@Brians-Mac-and-chOS {cwd === HOME ? "~" : nameOf(cwd)} %
+            brian@Brians-Mac-and-chOS {cwd === os.home ? "~" : nameOf(cwd)} %
           </span>
           <input
             ref={inputRef}
@@ -1049,7 +1048,7 @@ export function TextEditApp({ os, win }: AppProps) {
   const saveAs = () => {
     const name = saveName.trim();
     if (!name) return;
-    const p = joinPath(`${HOME}/Documents`, name.endsWith(".txt") ? name : `${name}.txt`);
+    const p = joinPath(`${os.home}/Documents`, name.endsWith(".txt") ? name : `${name}.txt`);
     os.writeFile(p, text);
     setPath(p);
     loadedFor.current = p;
@@ -1066,7 +1065,7 @@ export function TextEditApp({ os, win }: AppProps) {
           {path ? nameOf(path) : "Untitled"}
           {dirty ? " — Edited" : ""}
         </span>
-        <span className="text-[var(--win-dim)]">{path ? prettyPath(path) : "Not saved yet"}</span>
+        <span className="text-[var(--win-dim)]">{path ? prettyPath(path, os.home) : "Not saved yet"}</span>
         <span className="flex-1" />
         <button type="button" aria-label="Smaller text" onClick={() => setFontSize((s) => Math.max(11, s - 1))} className="mac-btn px-2.5 py-[3px] text-[12px] font-medium">A−</button>
         <button type="button" aria-label="Bigger text" onClick={() => setFontSize((s) => Math.min(24, s + 1))} className="mac-btn px-2.5 py-[3px] text-[12px] font-medium">A+</button>
@@ -1118,7 +1117,7 @@ export function TextEditApp({ os, win }: AppProps) {
 // ---------------- Notes ----------------
 
 export function NotesApp({ os }: AppProps) {
-  const notesDir = `${HOME}/Notes`;
+  const notesDir = `${os.home}/Notes`;
   const notes = useMemo(
     () =>
       childrenOf(os.files, notesDir)

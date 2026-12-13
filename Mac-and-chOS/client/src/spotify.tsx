@@ -12,32 +12,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Check,
-  ChevronLeft,
-  Clock3,
-  Heart,
-  Home,
-  Library,
-  ListMusic,
-  ListPlus,
-  LoaderCircle,
-  Pause,
-  Play,
-  ExternalLink,
-  Pin,
-  Plus,
-  RefreshCw,
-  Repeat,
-  Repeat1,
-  RotateCcw,
-  Search,
-  Shuffle,
-  SkipBack,
-  SkipForward,
-  Trash2,
-  Volume2,
-  VolumeX,
-  X,
+Check,
+ChevronLeft,
+Clock3,
+Heart,
+Home,
+Library,
+ListMusic,
+ListPlus,
+LoaderCircle,
+Pause,
+Play,
+ExternalLink,
+Pin,
+Plus,
+RefreshCw,
+Repeat,
+Repeat1,
+RotateCcw,
+Search,
+Shuffle,
+SkipBack,
+SkipForward,
+Trash2,
+Volume2,
+VolumeX,
+X,
 } from "lucide-react";
 import type { AppProps } from "./os";
 import { api } from "./api";
@@ -629,9 +629,14 @@ export function SpotifyApp({ os }: AppProps) {
   );
 
   // Brian's real Spotify library, synced from his connected account.
+  // It only shows on Brian's own account — anyone signed in with their
+  // own email gets search/playback plus their own likes and playlists
+  // (saved to their account), never Brian's library.
+  const isOwner = os.isOwner;
   const libraryQueryResult = useQuery({
-    queryKey: ["spotify-library"],
-    queryFn: () => api.getSpotifyLibrary({}),
+    queryKey: ["spotify-library", os.accountEmail],
+    queryFn: () => api.getSpotifyLibrary({ token: os.sessionToken }),
+    enabled: isOwner,
     refetchInterval: (q) => (q.state.data?.status.running ? 5000 : false),
   });
   const realItems: RealItem[] = libraryQueryResult.data?.items ?? [];
@@ -648,7 +653,7 @@ export function SpotifyApp({ os }: AppProps) {
   const refreshLibrary = useCallback(async () => {
     setSyncing(true);
     try {
-      await api.refreshSpotifyLibrary({});
+      await api.refreshSpotifyLibrary({ token: os.sessionToken });
       await libraryQueryResult.refetch();
     } catch {
       os.notify("Spotify", "Couldn't start the library sync just now.");
@@ -662,13 +667,13 @@ export function SpotifyApp({ os }: AppProps) {
   // Your Library does the same on demand.
   const autoSyncRef = useRef(false);
   useEffect(() => {
-    if (!libraryLoaded || autoSyncRef.current || syncStatus?.running) return;
+    if (!isOwner || !libraryLoaded || autoSyncRef.current || syncStatus?.running) return;
     const asOf = syncStatus?.asOf ? Date.parse(syncStatus.asOf) : 0;
     if (realItems.length === 0 || Date.now() - asOf > 24 * 60 * 60 * 1000) {
       autoSyncRef.current = true;
       void refreshLibrary();
     }
-  }, [libraryLoaded, realItems.length, syncStatus, refreshLibrary]);
+  }, [isOwner, libraryLoaded, realItems.length, syncStatus, refreshLibrary]);
 
   useEffect(() => {
     if (view.kind !== "realItem") return;
@@ -1655,7 +1660,13 @@ export function SpotifyApp({ os }: AppProps) {
     </button>
   );
 
-  const syncLine = (
+  const syncLine = !isOwner ? (
+    <p className="max-w-lg text-[12.5px] leading-relaxed">
+      You're signed in as {os.userName} ({os.accountEmail}). Brian's
+      Spotify library only shows on his account — search and play songs
+      here, and your own likes and playlists save to your account.
+    </p>
+  ) : (
     <div className="flex flex-wrap items-center gap-2 text-[12px]">
       <span>
         {syncRunning
@@ -1727,13 +1738,15 @@ export function SpotifyApp({ os }: AppProps) {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         {view.kind === "home" && (
           <>
-            <h2 className="mb-1 mt-2 text-[22px] font-bold text-white">{greeting}, Brian</h2>
+            <h2 className="mb-1 mt-2 text-[22px] font-bold text-white">{greeting}, {os.userName.split(" ")[0] || os.userName}</h2>
             <div className="mb-4">{syncLine}</div>
             {realItems.length === 0 ? (
               <p className="mb-6 max-w-md leading-relaxed">
-                {syncRunning
-                  ? "Pulling your playlists, albums, artists, shows, and Liked Songs from your Spotify account…"
-                  : "Nothing synced yet. Tap Refresh and your real library will show up here."}
+                {!isOwner
+                  ? "Use Search to find songs, albums, and artists — everything plays in full, right here."
+                  : syncRunning
+                    ? "Pulling your playlists, albums, artists, shows, and Liked Songs from your Spotify account…"
+                    : "Nothing synced yet. Tap Refresh and your real library will show up here."}
               </p>
             ) : (
               <>

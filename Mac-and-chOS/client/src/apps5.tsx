@@ -2,61 +2,60 @@
 // Freeform, Chess, Activity Monitor, Disk Utility, Time Machine, Find My.
 
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
+useCallback,
+useEffect,
+useMemo,
+useRef,
+useState,
+type ReactNode,
 } from "react";
 import {
-  Camera,
-  Circle,
-  ExternalLink,
-  FileUp,
-  HardDrive,
-  History,
-  LoaderCircle,
-  MapPin,
-  Mic,
-  MicOff,
-  Monitor,
-  Phone,
-  Play,
-  Plus,
-  RotateCw,
-  Square,
-  Trash2,
-  Video,
-  VideoOff,
-  Volume2,
-  ZoomIn,
-  ZoomOut,
+Camera,
+Circle,
+ExternalLink,
+FileUp,
+HardDrive,
+History,
+LoaderCircle,
+MapPin,
+Mic,
+MicOff,
+Monitor,
+Phone,
+Play,
+Plus,
+RotateCw,
+Square,
+Trash2,
+Video,
+VideoOff,
+Volume2,
+ZoomIn,
+ZoomOut,
 } from "lucide-react";
 import { PdfViewer } from "./shims";
 import { MapViewer } from "./shims";
 import { fileToBase64 } from "./shims";
 import {
-  AppIcon,
-  FileGlyph,
-  HOME,
-  childrenOf,
-  fileAt,
-  fmtSize,
-  nameOf,
-  type AppProps,
-  type VFile,
+AppIcon,
+FileGlyph,
+childrenOf,
+fileAt,
+fmtSize,
+nameOf,
+type AppProps,
+type VFile,
 } from "./os";
 import { ToolbarBtn } from "./apps1";
 import {
-  Avatar,
-  EmptyState,
-  SearchBox,
-  SidebarLabel,
-  SidebarRow,
-  fmtWhen,
-  uid,
-  useStored,
+Avatar,
+EmptyState,
+SearchBox,
+SidebarLabel,
+SidebarRow,
+fmtWhen,
+uid,
+useStored,
 } from "./apps3";
 import { api } from "./api";
 
@@ -66,10 +65,11 @@ async function uploadBlob(
   blob: Blob,
   name: string,
   folder: string,
+  token: string,
 ): Promise<string> {
   const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
   const { dataBase64, mimeType } = await fileToBase64(file);
-  const res = await api.uploadMedia({ name, folder, dataBase64, mimeType });
+  const res = await api.uploadMedia({ name, folder, dataBase64, mimeType, token });
   return res.path;
 }
 
@@ -325,7 +325,7 @@ export function PhotoBoothApp({ os }: AppProps) {
   const [flash, setFlash] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const { videoRef, error, ready } = useCamera(!fallbackUrl);
-  const photos = childrenOf(os.files, `${HOME}/Pictures`).filter(
+  const photos = childrenOf(os.files, `${os.home}/Pictures`).filter(
     (f) => f.kind === "image",
   );
 
@@ -363,7 +363,7 @@ export function PhotoBoothApp({ os }: AppProps) {
       );
       if (!blob) return;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      await uploadBlob(blob, `Photo Booth ${stamp}.jpg`, `${HOME}/Pictures`);
+      await uploadBlob(blob, `Photo Booth ${stamp}.jpg`, `${os.home}/Pictures`, os.sessionToken);
       os.notify("Photo Booth", "Photo saved to Pictures.");
     } catch {
       os.notify("Photo Booth", "Couldn't save that photo.");
@@ -480,7 +480,7 @@ export function PreviewApp({ os, win }: AppProps) {
     () =>
       os.files.filter(
         (f) =>
-          f.path.startsWith(`${HOME}/`) &&
+          f.path.startsWith(`${os.home}/`) &&
           !f.path.split("/").some((part) => part.startsWith(".")) &&
           (f.kind === "image" ||
             ["txt", "md", "pdf"].includes(extOf(f.name))),
@@ -529,7 +529,8 @@ export function PreviewApp({ os, win }: AppProps) {
       const saved = await uploadBlob(
         blob,
         `${file.name.replace(/\.[^.]+$/, "")} annotated.jpg`,
-        `${HOME}/Pictures`,
+        `${os.home}/Pictures`,
+      os.sessionToken,
       );
       os.notify("Preview", `Saved ${nameOf(saved)} to Pictures.`);
       setAnnotating(false);
@@ -585,8 +586,9 @@ export function PreviewApp({ os, win }: AppProps) {
                 picked,
                 picked.name,
                 picked.type.startsWith("image/")
-                  ? `${HOME}/Pictures`
-                  : `${HOME}/Documents`,
+                  ? `${os.home}/Pictures`
+                  : `${os.home}/Documents`,
+              os.sessionToken,
               );
               setPath(saved);
             } catch {
@@ -777,7 +779,8 @@ export function QuickTimeApp({ os, win }: AppProps) {
           const saved = await uploadBlob(
             blob,
             `${source === "screen" ? "Screen Recording" : "Movie Recording"} ${stamp}.webm`,
-            `${HOME}/Movies`,
+            `${os.home}/Movies`,
+          os.sessionToken,
           );
           setPath(saved);
           os.notify("QuickTime Player", `Saved ${nameOf(saved)} to Movies.`);
@@ -822,7 +825,7 @@ export function QuickTimeApp({ os, win }: AppProps) {
             const picked = e.target.files?.[0];
             if (!picked) return;
             try {
-              const saved = await uploadBlob(picked, picked.name, `${HOME}/Movies`);
+              const saved = await uploadBlob(picked, picked.name, `${os.home}/Movies`, os.sessionToken);
               setPath(saved);
             } catch {
               os.notify("QuickTime Player", "Couldn't open that file.");
@@ -914,7 +917,7 @@ export function QuickTimeApp({ os, win }: AppProps) {
 // ---------- Voice Memos ----------
 
 export function VoiceMemosApp({ os }: AppProps) {
-  const memos = childrenOf(os.files, `${HOME}/Music/Voice Memos`).filter(
+  const memos = childrenOf(os.files, `${os.home}/Music/Voice Memos`).filter(
     (f) => f.imageUrl,
   );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -959,7 +962,8 @@ export function VoiceMemosApp({ os }: AppProps) {
           const saved = await uploadBlob(
             blob,
             `New Recording ${stamp}.webm`,
-            `${HOME}/Music/Voice Memos`,
+            `${os.home}/Music/Voice Memos`,
+          os.sessionToken,
           );
           setSelectedPath(saved);
           os.notify("Voice Memos", "Recording saved.");
@@ -1020,7 +1024,8 @@ export function VoiceMemosApp({ os }: AppProps) {
                 const saved = await uploadBlob(
                   picked,
                   picked.name,
-                  `${HOME}/Music/Voice Memos`,
+                  `${os.home}/Music/Voice Memos`,
+                os.sessionToken,
                 );
                 setSelectedPath(saved);
               } catch {
@@ -2168,7 +2173,7 @@ export function DiskUtilityApp({ os }: AppProps) {
   const [report, setReport] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const totalSize = os.files.reduce((s, f) => s + f.size, 0);
-  const trashItems = childrenOf(os.files, `${HOME}/.Trash`);
+  const trashItems = childrenOf(os.files, `${os.home}/.Trash`);
 
   const firstAid = () => {
     setRunning(true);
@@ -2307,9 +2312,8 @@ export function DiskUtilityApp({ os }: AppProps) {
 
 // ---------- Time Machine ----------
 
-const TM_DIR = `${HOME}/.TimeMachine`;
-
 export function TimeMachineApp({ os }: AppProps) {
+  const TM_DIR = `${os.home}/.TimeMachine`;
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const snapshots = childrenOf(os.files, TM_DIR)

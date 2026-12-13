@@ -4,41 +4,41 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bookmark,
-  Cloud,
-  CloudRain,
-  CloudSnow,
-  Compass,
-  Droplets,
-  ExternalLink,
-  LoaderCircle,
-  MapPin,
-  Navigation,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  Star,
-  Sun,
-  Sunrise,
-  Sunset,
-  Trash2,
-  TrendingDown,
-  TrendingUp,
-  Wind,
+Bookmark,
+Cloud,
+CloudRain,
+CloudSnow,
+Compass,
+Droplets,
+ExternalLink,
+LoaderCircle,
+MapPin,
+Navigation,
+Pause,
+Play,
+Plus,
+RefreshCw,
+Search,
+Star,
+Sun,
+Sunrise,
+Sunset,
+Trash2,
+TrendingDown,
+TrendingUp,
+Wind,
 } from "lucide-react";
 import { MapViewer } from "./shims";
 import { AppIcon, INSTALLED_APPS, MirroredIcon, type AppId, type AppProps } from "./os";
 import {
-  EmptyState,
-  SearchBox,
-  SidebarLabel,
-  SidebarRow,
-  catalog,
-  catalogSearch,
-  uid,
-  useStored,
+EmptyState,
+SearchBox,
+SidebarLabel,
+SidebarRow,
+catalog,
+catalogSearch,
+uid,
+useStored,
 } from "./apps3";
 import { api } from "./api";
 import { actionFields } from "./shims";
@@ -1538,7 +1538,7 @@ export function BooksApp({ os }: AppProps) {
     (f) =>
       f.kind === "file" &&
       f.content.length > 0 &&
-      f.path.startsWith("/Users/brian/") &&
+      f.path.startsWith(os.home + "/") &&
       !f.path.split("/").some((part) => part.startsWith(".")),
   );
   const readingFile = myBooks.find((f) => f.path === readingPath) ?? null;

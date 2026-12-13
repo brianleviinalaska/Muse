@@ -4,23 +4,23 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  Archive,
-  CalendarDays,
-  CircleAlert,
-  Flag,
-  Inbox,
-  Mail as MailIcon,
-  MessageCircle,
-  PenSquare,
-  Plus,
-  Reply,
-  Search,
-  Send,
-  Star,
-  Trash2,
-  UserPlus,
+Archive,
+CalendarDays,
+CircleAlert,
+Flag,
+Inbox,
+Mail as MailIcon,
+MessageCircle,
+PenSquare,
+Plus,
+Reply,
+Search,
+Send,
+Star,
+Trash2,
+UserPlus,
 } from "lucide-react";
-import { ACCOUNT_EMAIL, HOME, type AppProps, type OS } from "./os";
+import type { AppProps, OS } from "./os";
 import { ToolbarBtn } from "./apps1";
 import { api } from "./api";
 
@@ -324,7 +324,7 @@ export function MailApp({ os }: AppProps) {
         <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
           {os.userName}
           <br />
-          {ACCOUNT_EMAIL}
+          {os.accountEmail}
         </p>
         <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
           {bridge
@@ -649,7 +649,7 @@ export function MessagesApp({ os }: AppProps) {
         >
           {bridge
             ? `Connected to Messages on this Mac as ${os.userName} — sending only. Replies stay in the real Messages app.`
-            : `Local only — messages stay in Mac-and-chOS and are not sent to anyone. Signed in to Mac-and-chOS as ${os.userName}. Real iMessage needs the standalone version on your Mac.`}
+            : `Local only — messages stay in Mac-and-chOS and are not sent to anyone. Signed in to Mac-and-chOS as ${os.userName} (${os.accountEmail}). Real iMessage needs the standalone version on your Mac.`}
         </p>
         <div className="mac-toolbar px-2.5 py-2">
           <SearchBox label="Search conversations" value={query} onChange={setQuery} />
@@ -838,8 +838,8 @@ export function ContactsApp({ os }: AppProps) {
         first: os.userName,
         last: "",
         phone: "",
-        email: "",
-        address: "Fairbanks, Alaska",
+        email: os.accountEmail,
+        address: os.isOwner ? "Fairbanks, Alaska" : "",
         company: "",
         notes: "My card",
       },
@@ -1382,4 +1382,3 @@ export function RemindersApp({ os }: AppProps) {
   );
 }
 
-export { HOME };

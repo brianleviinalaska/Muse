@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Trash2, Upload } from "lucide-react";
-import { HOME, childrenOf, fileAt, type AppProps } from "./os";
+import { childrenOf, fileAt, type AppProps } from "./os";
 import { ToolbarBtn } from "./apps1";
 import { actionFields } from "./shims";
 
@@ -463,7 +463,7 @@ export function ClockApp() {
 // ---------------- Photos ----------------
 
 export function PhotosApp({ os, win }: AppProps) {
-  const photos = childrenOf(os.files, `${HOME}/Pictures`).filter((f) => f.kind === "image");
+  const photos = childrenOf(os.files, `${os.home}/Pictures`).filter((f) => f.kind === "image");
   const [viewing, setViewing] = useState<string | null>(win.payloadPath ?? null);
   const fileRef = useRef<HTMLInputElement>(null);
   const current = viewing ? fileAt(os.files, viewing) : undefined;

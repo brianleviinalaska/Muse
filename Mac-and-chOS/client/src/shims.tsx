@@ -24,25 +24,30 @@ type FieldProps = {
   autoComplete?: string;
   name?: string;
 };
-export function actionFields(): Record<string, Record<string, FieldProps>> {
-  const field = (name: string): FieldProps =>
-    /password/i.test(name)
-      ? {
-          type: "password",
-          name,
-          autoComplete: /new/i.test(name) ? "new-password" : "current-password",
-        }
-      : { name };
+export function actionFields(): Record<string, Record<string, any>> {
+  const field = (name: string): any =>
+    new Proxy(
+      /password/i.test(name)
+        ? {
+            type: "password",
+            name,
+            autoComplete: /new/i.test(name)
+              ? "new-password"
+              : "current-password",
+          }
+        : { name },
+      {
+        get: (target, prop) =>
+          prop in target ? (target as any)[prop] : field(String(prop)),
+      },
+    );
   return new Proxy(
     {},
     {
       get: () =>
-        new Proxy(
-          {},
-          { get: (_t, prop) => field(String(prop)) },
-        ) as Record<string, FieldProps>,
+        new Proxy({}, { get: (_t, prop) => field(String(prop)) }),
     },
-  ) as Record<string, Record<string, FieldProps>>;
+  ) as Record<string, Record<string, any>>;
 }
 
 export interface MapPlace {

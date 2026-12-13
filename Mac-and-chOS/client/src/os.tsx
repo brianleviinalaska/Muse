@@ -8,7 +8,6 @@ const goldenGateArt =
   encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d8b84"/><stop offset="0.55" stop-color="#c9b18c"/><stop offset="1" stop-color="#44584c"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><rect y="640" width="1600" height="360" fill="#3f545c"/><path d="M0 620 Q400 520 800 600 T1600 580" fill="none" stroke="#b5654a" stroke-width="26"/><rect x="380" y="360" width="34" height="330" fill="#b5654a"/><rect x="1180" y="360" width="34" height="330" fill="#b5654a"/><rect x="340" y="430" width="114" height="20" fill="#b5654a"/><rect x="1140" y="430" width="114" height="20" fill="#b5654a"/></svg>`,
   );
-
 import { CalendarDays, Clock3, NotebookPen } from "lucide-react";
 
 export const HOME = "/Users/brian";
@@ -35,6 +34,7 @@ export type AppId =
   | "finder"
   | "launchpad"
   | "safari"
+  | "muse"
   | "messages"
   | "mail"
   | "maps"
@@ -81,6 +81,7 @@ export const APPS: AppMeta[] = [
   { id: "finder", name: "Finder", w: 860, h: 540 },
   { id: "launchpad", name: "Launchpad", w: 860, h: 540 },
   { id: "safari", name: "Safari", w: 920, h: 600 },
+  { id: "muse", name: "Muse", w: 760, h: 600 },
   { id: "messages", name: "Messages", w: 840, h: 560 },
   { id: "mail", name: "Mail", w: 900, h: 580 },
   { id: "maps", name: "Maps", w: 920, h: 600 },
@@ -292,6 +293,7 @@ export const DOCK_APPS: AppId[] = [
   "finder",
   "launchpad",
   "safari",
+  "muse",
   "messages",
   "mail",
   "maps",
@@ -324,10 +326,21 @@ export interface WinState {
   payloadPane?: string;
 }
 
-// Mac-and-chOS account identity (display only — this is not a real
-// Google or Apple sign-in, and no such password is asked for or stored).
-export const ACCOUNT_NAME = "Brianleviinalaska";
-export const ACCOUNT_EMAIL = "brianleviinalaska@gmail.com";
+// The desktop owner's account. Nobody is signed in to it by default:
+// the login screen starts signed out, and each person can create and
+// sign in to their own account with their own email (a local
+// Mac-and-chOS account — not an Apple ID or Google sign-in).
+export const OWNER_NAME = "Brianleviinalaska";
+export const OWNER_EMAIL = "brianleviinalaska@gmail.com";
+
+export interface AccountInfo {
+  id: string;
+  email: string;
+  name: string;
+  home: string;
+  hasPassword: boolean;
+  isOwner: boolean;
+}
 
 export interface OS {
   files: VFile[];
@@ -336,8 +349,19 @@ export interface OS {
   dark: boolean;
   accent: string;
   userName: string;
+  // The signed-in account: its email, home folder, and whether it is
+  // the owner's account. Other accounts never see the owner's files,
+  // settings, or Spotify library.
+  accountEmail: string;
+  sessionToken: string;
+  home: string;
+  isOwner: boolean;
+  accounts: AccountInfo[];
   hasPassword: boolean;
   lockScreen: () => void;
+  signOut: () => void;
+  // Opens the Siri no-video call with Raven.
+  openCall: () => void;
   openApp: (app: AppId, opts?: { path?: string; pane?: string; title?: string }) => void;
   mirroredApps: MirroredApp[];
   addMirroredApps: (
@@ -427,8 +451,8 @@ export const fmtSize = (n: number) =>
       ? `${(n / 1024).toFixed(1)} KB`
       : `${(n / 1024 / 1024).toFixed(1)} MB`;
 
-export const prettyPath = (p: string) =>
-  p === HOME ? "~" : p.startsWith(HOME + "/") ? "~" + p.slice(HOME.length) : p;
+export const prettyPath = (p: string, home: string = HOME) =>
+  p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p;
 
 // ---------- wallpapers ----------
 export interface Wallpaper {
@@ -896,6 +920,28 @@ export function AppIcon({ app, size = 48 }: { app: AppId; size?: number }) {
             <path d="M28 38 L32.5 84" stroke="rgba(255,255,255,0.75)" strokeWidth="3.4" strokeLinecap="round" />
           </svg>
         </div>
+      );
+    case "muse":
+      // Siri-style orb: Muse wears the colorful swirling sphere,
+      // labeled Muse everywhere it appears.
+      return (
+        <Squircle
+          size={size}
+          bg="linear-gradient(165deg,#2c2c30 0%,#101012 70%,#000000 130%)"
+        >
+          <span className="flex h-full w-full items-center justify-center">
+            <span
+              aria-hidden
+              className="block rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.45),inset_0_1px_3px_rgba(255,255,255,0.75),inset_0_-3px_8px_rgba(0,0,0,0.35)]"
+              style={{
+                width: size * 0.72,
+                height: size * 0.72,
+                background:
+                  "radial-gradient(circle at 32% 28%, rgba(255,255,255,0.95) 0%, rgba(255,255,255,0) 42%), conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
+              }}
+            />
+          </span>
+        </Squircle>
       );
     case "messages":
       return (

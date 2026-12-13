@@ -24,11 +24,21 @@ export interface EventOut {
   date: string;
   time: string;
 }
+export interface AccountOut {
+  id: string;
+  email: string;
+  name: string;
+  home: string;
+  hasPassword: boolean;
+  isOwner: boolean;
+}
 export interface DesktopState {
   files: VFileOut[];
   settings: Record<string, string>;
   events: EventOut[];
   hasPassword: boolean;
+  account: AccountOut | null;
+  accounts: AccountOut[];
 }
 
 // Minimal stand-in for the SDK's ApiResponse helper type.
@@ -46,14 +56,39 @@ export type ApiRequest<T, K extends keyof T> = T[K] extends (
 const KEY = "macos-vm-standalone-v1";
 const HOME = "/Users/brian";
 
+interface StoredAccount {
+  email: string;
+  name: string;
+  home: string;
+  // Salted PBKDF2 hash ("saltHex:hashHex"); never returned to the client.
+  passwordHash: string | null;
+  isOwner: boolean;
+  createdAt: number;
+}
+interface StoredSession {
+  // SHA-256 hash of the session token; the token itself is never stored.
+  tokenHash: string;
+  email: string;
+  expiresAt: number;
+}
 interface Stored {
   files: VFileOut[];
   settings: Record<string, string>;
-  events: EventOut[];
+  events: Array<EventOut & { accountEmail?: string }>;
   nextEventId: number;
-  // Salted PBKDF2 hash ("saltHex:hashHex"); never returned by getState.
+  // Legacy single-account hash; migrated into the owner account on load.
   passwordHash: string | null;
+  accounts?: StoredAccount[];
+  sessions?: StoredSession[];
 }
+
+// The desktop's owner account. Other people are never signed in to it by
+// default: the login screen starts signed out, and anyone can create and
+// sign in to their own account with their own email. Each account gets
+// its own home folder, settings, calendar events, and password — all in
+// this browser's localStorage on your own computer.
+const OWNER_EMAIL = "brianleviinalaska@gmail.com";
+const OWNER_NAME = "Brianleviinalaska";
 
 function parentOf(path: string): string {
   const i = path.lastIndexOf("/");
@@ -136,7 +171,24 @@ function seed(): Stored {
       "Welcome to Notes\n\nWrite anything here — it saves as you type, and the note is a real file in your home folder (~/Notes), so you can also open it in Finder or cat it in Terminal.\n",
     ),
   );
-  return { files, settings: {}, events: [], nextEventId: 1, passwordHash: null };
+  return {
+    files,
+    settings: {},
+    events: [],
+    nextEventId: 1,
+    passwordHash: null,
+    accounts: [
+      {
+        email: OWNER_EMAIL,
+        name: OWNER_NAME,
+        home: HOME,
+        passwordHash: null,
+        isOwner: true,
+        createdAt: Date.now(),
+      },
+    ],
+    sessions: [],
+  };
 }
 
 function load(): Stored {
@@ -144,7 +196,16 @@ function load(): Stored {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Stored;
-      if (Array.isArray(parsed.files) && parsed.files.length > 0) return { ...parsed, passwordHash: parsed.passwordHash ?? null };
+      if (Array.isArray(parsed.files) && parsed.files.length > 0) {
+        const state: Stored = {
+          ...parsed,
+          passwordHash: parsed.passwordHash ?? null,
+          accounts: parsed.accounts ?? [],
+          sessions: parsed.sessions ?? [],
+        };
+        ensureOwner(state);
+        return state;
+      }
     }
   } catch {
     // Corrupt/unavailable storage: start fresh below.
@@ -208,6 +269,140 @@ async function passwordMatches(stored: string | null, password: string): Promise
     diff |= candidate.charCodeAt(i) ^ hash.charCodeAt(i);
   return diff === 0;
 }
+
+
+// ---- User accounts & sessions (standalone port) ----
+
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+function ensureOwner(s: Stored): StoredAccount {
+  s.accounts = s.accounts ?? [];
+  s.sessions = s.sessions ?? [];
+  let owner = s.accounts.find((a) => a.email === OWNER_EMAIL);
+  if (!owner) {
+    const legacyName = s.settings["userName"];
+    owner = {
+      email: OWNER_EMAIL,
+      name: legacyName && legacyName !== "Brian" ? legacyName : OWNER_NAME,
+      home: HOME,
+      passwordHash: s.passwordHash ?? null,
+      isOwner: true,
+      createdAt: Date.now(),
+    };
+    s.accounts.unshift(owner);
+  }
+  return owner;
+}
+function allAccounts(s: Stored): StoredAccount[] {
+  ensureOwner(s);
+  return [...(s.accounts ?? [])].sort(
+    (a, b) => Number(b.isOwner) - Number(a.isOwner) || a.createdAt - b.createdAt,
+  );
+}
+function accountOut(a: StoredAccount): AccountOut {
+  return {
+    id: nameOf(a.home),
+    email: a.email,
+    name: a.name,
+    home: a.home,
+    hasPassword: Boolean(a.passwordHash),
+    isOwner: a.isOwner,
+  };
+}
+// Signed-out viewers (the login picker) get names and avatars only —
+// never other people's email addresses.
+function pickerOut(a: StoredAccount): AccountOut {
+  return { ...accountOut(a), email: "", home: "" };
+}
+function accountByEmail(s: Stored, email: string): StoredAccount | null {
+  ensureOwner(s);
+  const norm = normalizeEmail(email);
+  return (
+    (s.accounts ?? []).find((a) => a.email === norm) ??
+    (s.accounts ?? []).find((a) => a.home === `/Users/${norm}`) ??
+    null
+  );
+}
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+const SESSION_DAYS = 30;
+async function issueSession(s: Stored, email: string): Promise<string> {
+  const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  s.sessions = s.sessions ?? [];
+  s.sessions.push({
+    tokenHash: await sha256Hex(token),
+    email,
+    expiresAt: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
+  });
+  save(s);
+  return token;
+}
+async function sessionAccount(
+  s: Stored,
+  token: string,
+): Promise<StoredAccount | null> {
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const session = (s.sessions ?? []).find((x) => x.tokenHash === tokenHash);
+  if (!session) return null;
+  if (session.expiresAt < Date.now()) {
+    s.sessions = (s.sessions ?? []).filter((x) => x.tokenHash !== tokenHash);
+    save(s);
+    return null;
+  }
+  return accountByEmail(s, session.email);
+}
+async function requireAccount(
+  s: Stored,
+  token: string,
+): Promise<StoredAccount> {
+  const account = await sessionAccount(s, token);
+  if (!account) throw new Error("Sign in to your account first.");
+  return account;
+}
+function requireOwnPath(account: StoredAccount, path: string) {
+  if (path !== account.home && !path.startsWith(account.home + "/")) {
+    throw new Error("That file belongs to another account.");
+  }
+}
+function seedHomeFolder(s: Stored, home: string, name: string) {
+  for (const path of [
+    home,
+    `${home}/Desktop`,
+    `${home}/Documents`,
+    `${home}/Downloads`,
+    `${home}/Pictures`,
+    `${home}/Music`,
+    `${home}/Notes`,
+    `${home}/.Trash`,
+  ]) {
+    if (!s.files.some((f) => f.path === path)) s.files.push(dir(path));
+  }
+  const welcome = `${home}/Desktop/Welcome.txt`;
+  if (!s.files.some((f) => f.path === welcome)) {
+    s.files.push(
+      textFile(
+        welcome,
+        `Welcome to your Mac-and-chOS account, ${name}.\n\n` +
+          "This desktop lives in your browser, and your account here is your own: " +
+          "your files, settings, notes, and calendar are separate from everyone else's.\n\n" +
+          "Things to try:\n" +
+          "• Drag windows around, resize them from the corner, minimize with the yellow button.\n" +
+          "• Press Cmd+Space for Spotlight, then type an app or file name.\n" +
+          "• Open Terminal and type `help` — it works on this same filesystem.\n" +
+          "• Browse real websites in Safari and play music in Spotify — both work right inside the desktop.\n" +
+          "• Log out from the Apple menu when you're done, so the next person starts signed out too.\n",
+      ),
+    );
+  }
+}
+const scopedKey = (email: string, key: string) =>
+  `u:${normalizeEmail(email)}:${key}`;
 
 // ---- Safari helpers (standalone: direct browser fetch) ----
 // In the Muse space these run server-side, which is what lets sites that
@@ -288,19 +483,58 @@ function prepareHtml(html: string, finalUrl: string): { html: string; title: str
 }
 
 export const api = {
-  async getState(_args: Record<string, never>): Promise<DesktopState> {
+  async getState(args: { token: string }): Promise<DesktopState> {
     const s = load();
+    const accounts = allAccounts(s);
+    const account = await sessionAccount(s, args.token ?? "");
+    if (!account) {
+      // Nobody is signed in by default.
+      return {
+        files: [],
+        settings: {},
+        events: [],
+        hasPassword: false,
+        account: null,
+        accounts: accounts.map(pickerOut),
+      };
+    }
+    const settings: Record<string, string> = {};
+    const prefix = `u:${account.email}:`;
+    for (const [key, value] of Object.entries(s.settings)) {
+      if (key.startsWith(prefix)) settings[key.slice(prefix.length)] = value;
+      else if (account.isOwner && !key.startsWith("u:") && !(key in settings))
+        settings[key] = value;
+    }
+    if (account.isOwner) {
+      for (const [key, value] of Object.entries(s.settings)) {
+        if (key.startsWith(prefix)) settings[key.slice(prefix.length)] = value;
+      }
+    }
     return {
-      files: [...s.files].sort((a, b) => a.path.localeCompare(b.path)),
-      settings: { ...s.settings },
-      events: [...s.events].sort(
-        (a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time),
-      ),
-      hasPassword: !!s.passwordHash,
+      files: s.files
+        .filter(
+          (f) =>
+            f.path === "/" ||
+            f.path === "/Users" ||
+            f.path === "/Applications" ||
+            f.path.startsWith("/Applications/") ||
+            f.path === account.home ||
+            f.path.startsWith(account.home + "/"),
+        )
+        .sort((a, b) => a.path.localeCompare(b.path)),
+      settings,
+      events: s.events
+        .filter((e) => (e.accountEmail ?? OWNER_EMAIL) === account.email)
+        .map(({ id, title, date, time }) => ({ id, title, date, time }))
+        .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time)),
+      hasPassword: Boolean(account.passwordHash),
+      account: accountOut(account),
+      accounts: accounts.map(accountOut),
     };
   },
-  async writeFile(args: { path: string; content: string }) {
+  async writeFile(args: { path: string; content: string; token: string }) {
     const s = load();
+    requireOwnPath(await requireAccount(s, args.token), args.path);
     ensureParents(s, args.path);
     const existing = s.files.find((f) => f.path === args.path);
     if (existing) {
@@ -313,23 +547,30 @@ export const api = {
     save(s);
     return ok;
   },
-  async createDir(args: { path: string }) {
+  async createDir(args: { path: string; token: string }) {
     const s = load();
+    requireOwnPath(await requireAccount(s, args.token), args.path);
     ensureParents(s, args.path);
     if (!s.files.some((f) => f.path === args.path)) s.files.push(dir(args.path));
     save(s);
     return ok;
   },
-  async deletePath(args: { path: string }) {
+  async deletePath(args: { path: string; token: string }) {
     const s = load();
+    const account = await requireAccount(s, args.token);
+    requireOwnPath(account, args.path);
+    if (args.path === account.home) throw new Error("You can't delete your home folder.");
     s.files = s.files.filter(
       (f) => f.path !== args.path && !f.path.startsWith(args.path + "/"),
     );
     save(s);
     return ok;
   },
-  async movePath(args: { from: string; to: string }) {
+  async movePath(args: { from: string; to: string; token: string }) {
     const s = load();
+    const account = await requireAccount(s, args.token);
+    requireOwnPath(account, args.from);
+    requireOwnPath(account, args.to);
     ensureParents(s, args.to);
     for (const f of s.files) {
       if (f.path === args.from || f.path.startsWith(args.from + "/")) {
@@ -341,22 +582,27 @@ export const api = {
     save(s);
     return ok;
   },
-  async setSetting(args: { key: string; value: string }) {
+  async setSetting(args: { key: string; value: string; token: string }) {
     const s = load();
-    s.settings[args.key] = args.value;
+    const account = await requireAccount(s, args.token);
+    s.settings[scopedKey(account.email, args.key)] = args.value;
     save(s);
     return ok;
   },
-  async addEvent(args: { title: string; date: string; time: string }) {
+  async addEvent(args: { title: string; date: string; time: string; token: string }) {
     const s = load();
+    const account = await requireAccount(s, args.token);
     const id = s.nextEventId++;
-    s.events.push({ id, title: args.title, date: args.date, time: args.time });
+    s.events.push({ id, title: args.title, date: args.date, time: args.time, accountEmail: account.email });
     save(s);
     return { id };
   },
-  async deleteEvent(args: { id: number }) {
+  async deleteEvent(args: { id: number; token: string }) {
     const s = load();
-    s.events = s.events.filter((e) => e.id !== args.id);
+    const account = await requireAccount(s, args.token);
+    s.events = s.events.filter(
+      (e) => e.id !== args.id || (e.accountEmail ?? OWNER_EMAIL) !== account.email,
+    );
     save(s);
     return ok;
   },
@@ -364,16 +610,18 @@ export const api = {
     name: string;
     dataBase64: string;
     mimeType: string;
+    token: string;
   }) {
     const s = load();
-    ensureParents(s, `${HOME}/Pictures/x`);
+    const account = await requireAccount(s, args.token);
+    ensureParents(s, `${account.home}/Pictures/x`);
     const safeName = args.name.replace(/[^\w.\- ]/g, "_");
-    let path = `${HOME}/Pictures/${safeName}`;
+    let path = `${account.home}/Pictures/${safeName}`;
     if (s.files.some((f) => f.path === path)) {
       const dot = safeName.lastIndexOf(".");
       const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
       const ext = dot > 0 ? safeName.slice(dot) : "";
-      path = `${HOME}/Pictures/${stem} ${Date.now()}${ext}`;
+      path = `${account.home}/Pictures/${stem} ${Date.now()}${ext}`;
     }
     s.files.push({
       path,
@@ -493,30 +741,125 @@ export const api = {
       };
     }
   },
-  async setPassword(args: { currentPassword: string; newPassword: string }) {
+  async setPassword(args: { token: string; currentPassword: string; newPassword: string }) {
     const s = load();
-    if (s.passwordHash && !(await passwordMatches(s.passwordHash, args.currentPassword))) {
+    const account = await sessionAccount(s, args.token);
+    if (!account) return { ok: false, error: "Sign in first." };
+    if (account.passwordHash && !(await passwordMatches(account.passwordHash, args.currentPassword))) {
       return { ok: false, error: "Current password is incorrect." };
     }
     const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    s.passwordHash = `${salt}:${await hashPassword(args.newPassword, salt)}`;
+    account.passwordHash = `${salt}:${await hashPassword(args.newPassword, salt)}`;
     save(s);
     return { ok: true, error: "" };
   },
-  async verifyPassword(args: { password: string }) {
+  async verifyPassword(args: { token: string; password: string }) {
     const s = load();
-    if (!s.passwordHash) return { ok: true, hasPassword: false };
-    return { ok: await passwordMatches(s.passwordHash, args.password), hasPassword: true };
+    const account = await sessionAccount(s, args.token);
+    if (!account?.passwordHash) return { ok: true, hasPassword: false };
+    return { ok: await passwordMatches(account.passwordHash, args.password), hasPassword: true };
   },
-  async removePassword(args: { currentPassword: string }) {
+  async removePassword(args: { token: string; currentPassword: string }) {
     const s = load();
-    if (!s.passwordHash) return { ok: true, error: "" };
-    if (!(await passwordMatches(s.passwordHash, args.currentPassword))) {
+    const account = await sessionAccount(s, args.token);
+    if (!account?.passwordHash) return { ok: true, error: "" };
+    if (!(await passwordMatches(account.passwordHash, args.currentPassword))) {
       return { ok: false, error: "Current password is incorrect." };
     }
-    s.passwordHash = null;
+    account.passwordHash = null;
     save(s);
     return { ok: true, error: "" };
+  },
+  async listAccounts(_args: Record<string, never>) {
+    return { accounts: allAccounts(load()).map(pickerOut) };
+  },
+  async createAccount(args: { name: string; email: string; password: string }) {
+    const s = load();
+    const email = normalizeEmail(args.email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !args.name.trim() || !args.password) {
+      return { ok: false, error: "Enter your name, a valid email, and a password.", account: null, token: "" };
+    }
+    if (accountByEmail(s, email)) {
+      return {
+        ok: false,
+        error: "An account with that email already exists on this Mac. Sign in instead.",
+        account: null,
+        token: "",
+      };
+    }
+    const slugBase =
+      email.split("@")[0]?.replace(/[^a-z0-9._-]/gi, "").toLowerCase() || "user";
+    const taken = new Set(allAccounts(s).map((a) => a.home));
+    let slug = slugBase;
+    for (let i = 2; taken.has(`/Users/${slug}`); i++) slug = `${slugBase}${i}`;
+    const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const account: StoredAccount = {
+      email,
+      name: args.name.trim(),
+      home: `/Users/${slug}`,
+      passwordHash: `${salt}:${await hashPassword(args.password, salt)}`,
+      isOwner: false,
+      createdAt: Date.now(),
+    };
+    s.accounts = s.accounts ?? [];
+    s.accounts.push(account);
+    seedHomeFolder(s, account.home, account.name);
+    save(s);
+    const token = await issueSession(s, email);
+    return { ok: true, error: "", account: accountOut(account), token };
+  },
+  async signIn(args: { email: string; password: string }) {
+    const s = load();
+    const account = accountByEmail(s, args.email);
+    if (!account) {
+      return {
+        ok: false,
+        error: "No account with that email on this Mac yet. Create one below.",
+        account: null,
+        token: "",
+      };
+    }
+    if (
+      account.passwordHash &&
+      !(await passwordMatches(account.passwordHash, args.password))
+    ) {
+      return { ok: false, error: "Incorrect password. Try again.", account: null, token: "" };
+    }
+    const token = await issueSession(s, account.email);
+    return { ok: true, error: "", account: accountOut(account), token };
+  },
+  async signOut(args: { token: string }) {
+    const s = load();
+    if (args.token) {
+      const tokenHash = await sha256Hex(args.token);
+      s.sessions = (s.sessions ?? []).filter((x) => x.tokenHash !== tokenHash);
+      save(s);
+    }
+    return ok;
+  },
+  async renameAccount(args: { token: string; name: string }) {
+    const s = load();
+    const account = await requireAccount(s, args.token);
+    if (args.name.trim()) account.name = args.name.trim();
+    save(s);
+    return ok;
+  },
+  async chatWithRaven(args: {
+    token: string;
+    mode: "chat" | "call";
+    messages: Array<{ role: "user" | "raven"; content: string }>;
+  }) {
+    // Standalone has no model access: Raven's live chat runs in the Muse
+    // space / main Muse chat. Desktop commands (open an app, reminders,
+    // Dark Mode, lock) are handled by the app itself before this point.
+    const s = load();
+    await requireAccount(s, args.token);
+    return {
+      reply:
+        "I can't chat live from this standalone copy — there's no Muse connection on this Mac yet. " +
+        "Ask me in the main Muse chat, or open Mac-and-chOS in Muse, and I'll answer there. " +
+        "Desktop commands still work here: try \"Open Chess\", \"Dark Mode\", or \"Lock the screen\".",
+    };
   },
   async musicCatalog(args: { path: string }) {
     // Standalone: Apple's iTunes catalog API is fetched directly.
@@ -569,11 +912,15 @@ export const api = {
     folder: string;
     dataBase64: string;
     mimeType: string;
+    token: string;
   }) {
     const s = load();
-    const folder = /^\/Users\/brian(\/[A-Za-z0-9 ._-]+)*$/.test(args.folder)
-      ? args.folder
-      : `${HOME}/Downloads`;
+    const account = await requireAccount(s, args.token);
+    const folder =
+      args.folder === account.home ||
+      args.folder.startsWith(account.home + "/")
+        ? args.folder
+        : `${account.home}/Downloads`;
     ensureParents(s, `${folder}/x`);
     const safeName = args.name.replace(/[^\w.\- ]/g, "_");
     let path = `${folder}/${safeName}`;
@@ -724,7 +1071,7 @@ export const api = {
     return ok;
   },
 
-  async getSpotifyLibrary(_args: Record<string, never>) {
+  async getSpotifyLibrary(_args: { token: string }) {
     // Standalone has no access to Brian's connected Spotify account, and
     // his library data is deliberately not bundled. Search/previews and
     // the "On this Mac-and-chOS" library still work; the real synced library only
@@ -748,7 +1095,7 @@ export const api = {
       },
     };
   },
-  async refreshSpotifyLibrary(_args: Record<string, never>) {
+  async refreshSpotifyLibrary(_args: { token: string }) {
     return {
       status: {
         running: false,
