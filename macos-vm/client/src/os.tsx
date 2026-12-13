@@ -14,6 +14,15 @@ SquareTerminal,
 Trash2,
 } from "lucide-react";
 
+// Golden Gate wallpaper: the per-app ZIP includes the real photo. This
+// GitHub copy is text-only, so it uses a muted gradient stand-in.
+const goldenGateArt =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d8b84"/><stop offset="0.55" stop-color="#c9b18c"/><stop offset="1" stop-color="#44584c"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><rect y="640" width="1600" height="360" fill="#3f545c"/><path d="M0 620 Q400 520 800 600 T1600 580" fill="none" stroke="#b5654a" stroke-width="26"/><rect x="380" y="360" width="34" height="330" fill="#b5654a"/><rect x="1180" y="360" width="34" height="330" fill="#b5654a"/><rect x="340" y="430" width="114" height="20" fill="#b5654a"/><rect x="1140" y="430" width="114" height="20" fill="#b5654a"/></svg>`,
+  );
+
+
 export const HOME = "/Users/brian";
 export const TRASH = `${HOME}/.Trash`;
 
@@ -112,6 +121,8 @@ export interface OS {
   dark: boolean;
   accent: string;
   userName: string;
+  hasPassword: boolean;
+  lockScreen: () => void;
   openApp: (app: AppId, opts?: { path?: string; pane?: string }) => void;
   openFile: (path: string) => void;
   writeFile: (path: string, content: string) => void;
@@ -185,6 +196,11 @@ export interface Wallpaper {
 
 export const WALLPAPERS: Wallpaper[] = [
   {
+    id: "golden-gate",
+    name: "Golden Gate",
+    css: `url(${goldenGateArt}) center/cover no-repeat`,
+  },
+  {
     id: "forest",
     name: "Forest Night",
     css: "radial-gradient(120% 90% at 15% 0%, #2e6b57 0%, transparent 55%), radial-gradient(110% 100% at 90% 110%, #1d4e6b 0%, transparent 60%), radial-gradient(70% 60% at 75% 15%, #3f7d5a55 0%, transparent 60%), linear-gradient(160deg, #0d2f2a 0%, #0b2436 55%, #081826 100%)",
@@ -230,10 +246,12 @@ export const wallpaperCss = (id: string) =>
   (WALLPAPERS.find((w) => w.id === id) ?? WALLPAPERS[0]!).css;
 
 export const ACCENTS = [
+  "#b5654a",
   "#0a84ff",
   "#30b0c7",
   "#34c759",
   "#a2845e",
+  "#5a7d6a",
   "#ff9f0a",
   "#ff453a",
   "#bf5af2",

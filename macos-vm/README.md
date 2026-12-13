@@ -13,9 +13,11 @@ screen, menu bar, magnifying Dock, draggable/resizable/minimizable
 windows, Spotlight (Cmd+Space), Launchpad, Control Center, Notification
 Center, full-screen mode (menu-bar expand button or Ctrl+Cmd+F), and
 Apple-menu sleep/restart/lock/shut down. Twelve working apps — Finder,
-Safari (loads real websites; sites that refuse embedding offer
-open-in-a-full-tab), Notes, Calendar, Photos (import your own pictures),
-Spotify, Terminal (a real shell with ls/cd/cat/echo/mkdir/rm/open/
+Safari (loads real websites inside the desktop; in this standalone
+version your browser fetches pages directly, so sites that block
+cross-origin reads fall back to a live frame or open-in-a-full-tab), Notes, Calendar, Photos (import your own pictures),
+Spotify (search and 30-second previews fetched
+directly from Apple's public catalog), Terminal (a real shell with ls/cd/cat/echo/mkdir/rm/open/
 neofetch), TextEdit, Calculator, Clock, System Settings (wallpaper,
 appearance, accent, Dock), and Trash — all sharing one persistent
 virtual filesystem.
@@ -28,10 +30,11 @@ This is the **standalone version**. It runs on your own computer, with no
 Muse account and no server. Files, notes, events, photos, and settings
 are saved in your browser on your computer (localStorage, tied to the
 local address below), so they start fresh, don't sync with Muse, and
-clearing that browser's site data erases them. The Spotify cover-art
-images are included in the per-app ZIP; a GitHub repo ZIP may be missing
-them because that snapshot is text-only — the app still runs, just
-without those cover images.
+clearing that browser's site data erases them. The Spotify cover-art and Golden Gate wallpaper images are included in
+the per-app ZIP; a GitHub repo ZIP may be missing them because that
+snapshot is text-only — the app still runs, with placeholder cover art
+and a gradient Golden Gate wallpaper in the GitHub copy. A login
+password you set here is stored only as a salted hash in your browser.
 
 Contributor: Meta Muse.
 

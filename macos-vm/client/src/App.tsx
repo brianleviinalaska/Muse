@@ -29,6 +29,7 @@ WifiOff,
 X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+
 import {
 APPS,
 AppIcon,
@@ -49,15 +50,10 @@ type VFile,
 type WinState,
 } from "./os";
 import { FinderApp, MenuItem, NotesApp, TerminalApp, TextEditApp } from "./apps1";
-import {
-CalculatorApp,
-CalendarApp,
-ClockApp,
-SpotifyApp,
-PhotosApp,
-SafariApp,
-SettingsApp,
-} from "./apps2";
+import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
+import { SafariApp } from "./safari";
+import { SpotifyApp } from "./spotify";
+import { SettingsApp } from "./settings";
 
 type State = ApiResponse<typeof api, "getState">;
 type Phase = "boot" | "login" | "desktop" | "sleep" | "off";
@@ -91,14 +87,32 @@ export function App() {
     queryKey: ["state"],
     queryFn: () => api.getState({}),
   });
-  const state: State = stateQuery.data ?? { files: [], settings: {}, events: [] };
+  const state: State = stateQuery.data ?? {
+    files: [],
+    settings: {},
+    events: [],
+    hasPassword: false,
+  };
   const settings = state.settings;
-  const dark = (settings["appearance"] ?? "dark") !== "light";
-  const accent = settings["accent"] ?? "#0a84ff";
+  const [systemDark, setSystemDark] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const appearance = settings["appearance"] ?? "dark";
+  const dark = appearance === "auto" ? systemDark : appearance !== "light";
+  const accent = settings["accent"] ?? "#b5654a";
   const userName = settings["userName"] ?? "Brian";
-  const wallpaper = settings["wallpaperCustom"]
-    ? `url(${settings["wallpaperCustom"]}) center/cover no-repeat`
-    : wallpaperCss(settings["wallpaper"] ?? "forest");
+  const wallpaper =
+    settings["wallpaper"] === "custom" && settings["wallpaperCustom"]
+      ? `url(${settings["wallpaperCustom"]}) center/cover no-repeat`
+      : wallpaperCss(settings["wallpaper"] ?? "golden-gate");
   const brightness = Number(settings["brightness"] ?? 100);
   const [viewportW, setViewportW] = useState(() =>
     typeof window === "undefined" ? 1200 : window.innerWidth,
@@ -128,7 +142,12 @@ export function App() {
   const [now, setNow] = useState(new Date());
   const [battery, setBattery] = useState<{ level: number; charging: boolean } | null>(null);
   const [dockHover, setDockHover] = useState<number | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [realFullscreen, setRealFullscreen] = useState(false);
+  const [fsFallback, setFsFallback] = useState(false);
+  const isFullscreen = realFullscreen || fsFallback;
+  const [forceQuitOpen, setForceQuitOpen] = useState(false);
+  const [loginReason, setLoginReason] = useState<"boot" | "lock" | "logout" | "sleep">("boot");
+  const [screenSaverOn, setScreenSaverOn] = useState(false);
   const zRef = useRef(10);
   const winIdRef = useRef(1);
   const toastIdRef = useRef(1);
@@ -157,17 +176,33 @@ export function App() {
     }).catch(() => {});
   }, []);
 
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const notify = useCallback((title: string, body: string) => {
     const toast: Toast = { id: toastIdRef.current++, title, body, at: new Date() };
-    setToasts((t) => [...t.slice(-2), toast]);
     setNotifLog((t) => [toast, ...t].slice(0, 20));
+    const s = settingsRef.current;
+    const silenced =
+      (s["notifications"] ?? "on") !== "on" || (s["focus"] ?? "off") === "on";
+    if (silenced) return;
+    setToasts((t) => [...t.slice(-2), toast]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== toast.id)), 5200);
   }, []);
 
-  // ---- full-screen mode (real browser Fullscreen API) ----
+  // ---- full-screen mode ----
+  // Try the real Fullscreen API first. Inside the Muse shell's iframe it
+  // is often blocked (no fullscreen permission on the frame, or iPhone
+  // Safari has no element fullscreen), so on any failure fall back to a
+  // maximized in-space mode: the desktop fills the whole space viewport
+  // edge-to-edge, toggled by the same buttons/shortcut/Esc.
+  const fsFallbackRef = useRef(false);
   useEffect(() => {
     const onChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setRealFullscreen(Boolean(document.fullscreenElement));
+      if (document.fullscreenElement) {
+        fsFallbackRef.current = false;
+        setFsFallback(false);
+      }
       // Refit zoomed windows to the new screen size.
       requestAnimationFrame(() => {
         setWindows((ws) =>
@@ -180,37 +215,71 @@ export function App() {
       });
     };
     document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
+    document.addEventListener("webkitfullscreenchange", onChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("webkitfullscreenchange", onChange);
+    };
   }, []);
 
-  const toggleFullscreen = useCallback(() => {
+  const toggleFullscreen = useCallback(async () => {
     if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
+      await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (fsFallbackRef.current) {
+      fsFallbackRef.current = false;
+      setFsFallback(false);
       return;
     }
     const el = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => void;
     };
-    const fail = () =>
-      notify(
-        "Full Screen",
-        "This browser blocked full screen here. Try opening the space in a browser tab, then use the full-screen button again.",
-      );
-    try {
-      const p = el.requestFullscreen?.({ navigationUI: "hide" }) as
-        | Promise<void>
-        | undefined;
-      if (p) p.catch(fail);
-      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-      else fail();
-    } catch {
+    const attempts: Array<() => Promise<void> | void> = [
+      () => el.requestFullscreen({ navigationUI: "hide" } as FullscreenOptions),
+      () => el.requestFullscreen(),
+      () => document.body.requestFullscreen(),
+      () => el.webkitRequestFullscreen?.(),
+    ];
+    for (const attempt of attempts) {
       try {
-        el.webkitRequestFullscreen?.();
+        await attempt();
+        // Some browsers resolve/return without actually engaging.
+        await new Promise((r) => setTimeout(r, 120));
+        if (document.fullscreenElement) return;
       } catch {
-        fail();
+        // Try the next variant.
       }
     }
+    // Blocked by the shell/browser: maximized fallback fills the space.
+    fsFallbackRef.current = true;
+    setFsFallback(true);
+    notify(
+      "Full Screen",
+      "This browser blocked true full screen inside the space, so the desktop is maximized to fill it. Press Esc or the full-screen button to exit.",
+    );
   }, [notify]);
+
+  // Esc exits the maximized fallback (real fullscreen handles Esc itself).
+  useEffect(() => {
+    if (!fsFallback) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        fsFallbackRef.current = false;
+        setFsFallback(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fsFallback]);
+
+  const lockScreen = useCallback(() => {
+    setOpenMenu(null);
+    setOverlay(null);
+    setForceQuitOpen(false);
+    setLoginReason("lock");
+    setPhase("login");
+  }, []);
 
   // ---- optimistic state updates + server persistence ----
   const patchState = useCallback(
@@ -258,6 +327,8 @@ export function App() {
       dark,
       accent,
       userName,
+      hasPassword: state.hasPassword,
+      lockScreen,
       openApp: (app, opts) => openApp(app, opts),
       openFile: (path) => openFile(path),
       writeFile: (path, content) => {
@@ -363,7 +434,7 @@ export function App() {
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, patchState, persist, notify, queryClient],
+    [state, settings, dark, accent, userName, lockScreen, patchState, persist, notify, queryClient],
   );
 
   // ---- window management ----
@@ -487,6 +558,34 @@ export function App() {
   const activeWin = windows.find((w) => w.id === activeWinId && !w.minimized);
   const activeApp: AppId = activeWin?.app ?? "finder";
   const runningApps = new Set(windows.map((w) => w.app));
+  // Force Quit list: Finder always runs; then every app with open windows,
+  // in the order they were launched.
+  const forceQuitApps: AppId[] = [
+    "finder",
+    ...Array.from(new Set(windows.map((w) => w.app))).filter((a) => a !== "finder"),
+  ];
+
+  const forceQuitApp = useCallback(
+    (app: AppId) => {
+      if (app === "finder") {
+        // Finder relaunches, like a real Mac.
+        setWindows((ws) => ws.filter((w) => w.app !== "finder" && w.app !== "trash"));
+        setTimeout(() => openApp("finder", { path: HOME }), 250);
+        notify("Finder", "Finder has relaunched.");
+        return;
+      }
+      setWindows((ws) => {
+        const next = ws.filter((w) => w.app !== app);
+        setActiveWinId((cur) => {
+          if (cur !== null && next.some((w) => w.id === cur)) return cur;
+          const top = [...next].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0];
+          return top?.id ?? null;
+        });
+        return next;
+      });
+    },
+    [openApp, notify],
+  );
 
   // ---- keyboard shortcuts ----
   useEffect(() => {
@@ -504,14 +603,20 @@ export function App() {
   useEffect(() => {
     if (phase !== "desktop") return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.code === "Space") {
+      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key === "Escape") {
+        // Cmd+Option+Esc: Force Quit Applications, like a real Mac.
+        e.preventDefault();
+        setOpenMenu(null);
+        setForceQuitOpen(true);
+      } else if ((e.metaKey || e.ctrlKey) && e.code === "Space") {
         e.preventDefault();
         setOverlay((o) => (o === "spotlight" ? null : "spotlight"));
       } else if (e.key === "Escape") {
         setOverlay(null);
         setOpenMenu(null);
         setDesktopMenu(null);
-      } else if ((e.metaKey || e.ctrlKey) && activeWinId !== null) {
+        setForceQuitOpen(false);
+      } else if ((e.metaKey || e.ctrlKey) && activeWinId !== null && !forceQuitOpen) {
         const k = e.key.toLowerCase();
         if (k === "q" || k === "w") {
           e.preventDefault();
@@ -524,24 +629,66 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [phase, activeWinId, closeWin, minimizeWin]);
+  }, [phase, activeWinId, closeWin, minimizeWin, forceQuitOpen]);
 
   const powerAction = (action: "sleep" | "restart" | "shutdown" | "lock" | "logout") => {
     setOpenMenu(null);
     setOverlay(null);
-    if (action === "sleep") setPhase("sleep");
-    else if (action === "restart") {
+    setForceQuitOpen(false);
+    if (action === "sleep") {
+      setLoginReason("sleep");
+      setPhase("sleep");
+    } else if (action === "restart") {
       setWindows([]);
+      setLoginReason("boot");
       setPhase("boot");
     } else if (action === "shutdown") {
       setWindows([]);
+      setLoginReason("boot");
       setPhase("off");
-    } else if (action === "lock") setPhase("login");
-    else {
+    } else if (action === "lock") {
+      setLoginReason("lock");
+      setPhase("login");
+    } else {
       setWindows([]);
+      setLoginReason("logout");
       setPhase("login");
     }
   };
+
+  // Screen saver: idle timer + Settings preview.
+  const screenSaverAfter = settings["screenSaverAfter"] ?? "never";
+  useEffect(() => {
+    if (phase !== "desktop" || screenSaverAfter === "never" || screenSaverOn)
+      return;
+    const minutes = Number(screenSaverAfter);
+    if (!minutes) return;
+    let timer = setTimeout(() => setScreenSaverOn(true), minutes * 60000);
+    let lastReset = Date.now();
+    const reset = () => {
+      if (Date.now() - lastReset < 5000) return;
+      lastReset = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(() => setScreenSaverOn(true), minutes * 60000);
+    };
+    window.addEventListener("pointerdown", reset);
+    window.addEventListener("keydown", reset);
+    window.addEventListener("pointermove", reset);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointerdown", reset);
+      window.removeEventListener("keydown", reset);
+      window.removeEventListener("pointermove", reset);
+    };
+  }, [phase, screenSaverAfter, screenSaverOn]);
+  const saverPreviewRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const v = settings["screenSaverPreview"];
+    if (v && saverPreviewRef.current !== undefined && v !== saverPreviewRef.current) {
+      setScreenSaverOn(true);
+    }
+    saverPreviewRef.current = v;
+  }, [settings]);
 
   const login = () => {
     setPhase("desktop");
@@ -565,7 +712,9 @@ export function App() {
 
   return (
     <div
-      className={`fixed inset-0 overflow-hidden ${dark ? "dark" : ""}`}
+      className={`fixed inset-0 overflow-hidden ${dark ? "dark" : ""} ${
+        settings["reduceMotion"] === "on" ? "reduce-motion" : ""
+      } ${settings["reduceTransparency"] === "on" ? "reduce-transparency" : ""}`}
       style={{ ...themeVars, background: wallpaper, backgroundSize: "cover" }}
     >
       {phase === "boot" && <BootScreen />}
@@ -596,6 +745,15 @@ export function App() {
           onPower={powerAction}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
+          hasPassword={state.hasPassword}
+          requirePassword={
+            state.hasPassword &&
+            (loginReason === "boot" ||
+              loginReason === "logout" ||
+              (settings["requirePasswordOnWake"] ?? "on") === "on")
+          }
+          showName={(settings["lockShowName"] ?? "on") === "on"}
+          clock24={(settings["clock24"] ?? "off") === "on"}
         />
       )}
 
@@ -668,6 +826,10 @@ export function App() {
             now={now}
             battery={battery}
             wifiOn={(settings["wifi"] ?? "on") === "on"}
+            clock24={(settings["clock24"] ?? "off") === "on"}
+            showWifi={(settings["ccShowWifi"] ?? "on") === "on"}
+            showBattery={(settings["ccShowBattery"] ?? "on") === "on"}
+            showSpotlight={(settings["ccShowSpotlight"] ?? "on") === "on"}
             openMenu={openMenu}
             setOpenMenu={setOpenMenu}
             isFullscreen={isFullscreen}
@@ -689,47 +851,78 @@ export function App() {
                 notify,
                 isFullscreen,
                 toggleFullscreen,
+                openForceQuit: () => setForceQuitOpen(true),
               })
             }
           />
 
           {/* Dock */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[120] flex justify-center pb-safe">
-            <div
-              className={`pointer-events-auto mb-2 flex max-w-[96vw] items-end gap-1 overflow-x-auto rounded-[22px] px-2 py-1.5 ${dark ? "mac-glass" : "mac-glass-light"}`}
-              onMouseLeave={() => setDockHover(null)}
-            >
-              {DOCK_APPS.map((app, i) => (
-                <DockIcon
-                  key={app}
-                  app={app}
-                  baseSize={dockSize}
-                  scale={
-                    magnify && dockHover !== null
-                      ? 1 + 0.55 * Math.exp(-((dockHover - i) ** 2) / 2.2)
-                      : 1
-                  }
-                  running={runningApps.has(app)}
-                  onHover={() => setDockHover(i)}
-                  onClick={() => openApp(app)}
-                />
-              ))}
-              <div className={`mx-1 w-px self-stretch ${dark ? "bg-white/25" : "bg-black/20"}`} />
-              <DockIcon
-                app="trash"
-                baseSize={dockSize}
-                scale={
-                  magnify && dockHover !== null
-                    ? 1 + 0.55 * Math.exp(-((dockHover - DOCK_APPS.length) ** 2) / 2.2)
-                    : 1
-                }
-                running={runningApps.has("trash")}
-                full={childrenOf(state.files, TRASH).length > 0}
-                onHover={() => setDockHover(DOCK_APPS.length)}
-                onClick={() => openApp("trash")}
-              />
-            </div>
-          </div>
+          {(() => {
+            const pos = settings["dockPosition"] ?? "bottom";
+            const vertical = pos === "left" || pos === "right";
+            const autohide = settings["dockAutohide"] === "on";
+            const wrapCls =
+              pos === "left"
+                ? "absolute inset-y-0 left-0 z-[120] flex items-center"
+                : pos === "right"
+                  ? "absolute inset-y-0 right-0 z-[120] flex items-center"
+                  : "pointer-events-none absolute inset-x-0 bottom-0 z-[120] flex justify-center pb-safe";
+            const hideCls = !autohide
+              ? ""
+              : pos === "left"
+                ? "-translate-x-[calc(100%-12px)] hover:translate-x-0"
+                : pos === "right"
+                  ? "translate-x-[calc(100%-12px)] hover:translate-x-0"
+                  : "translate-y-[calc(100%-14px)] hover:translate-y-0";
+            return (
+              <div className={wrapCls}>
+                <div
+                  className={`pointer-events-auto flex gap-1 rounded-[22px] transition-transform duration-300 ${
+                    vertical
+                      ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-1.5 py-2"
+                      : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 py-1.5"
+                  } ${hideCls} ${dark ? "mac-glass" : "mac-glass-light"}`}
+                  onMouseLeave={() => setDockHover(null)}
+                >
+                  {DOCK_APPS.map((app, i) => (
+                    <DockIcon
+                      key={app}
+                      app={app}
+                      baseSize={dockSize}
+                      vertical={vertical}
+                      scale={
+                        magnify && dockHover !== null
+                          ? 1 + 0.55 * Math.exp(-((dockHover - i) ** 2) / 2.2)
+                          : 1
+                      }
+                      running={runningApps.has(app)}
+                      onHover={() => setDockHover(i)}
+                      onClick={() => openApp(app)}
+                    />
+                  ))}
+                  <div
+                    className={`self-stretch ${vertical ? "my-1 h-px" : "mx-1 w-px"} ${
+                      dark ? "bg-white/25" : "bg-black/20"
+                    }`}
+                  />
+                  <DockIcon
+                    app="trash"
+                    baseSize={dockSize}
+                    vertical={vertical}
+                    scale={
+                      magnify && dockHover !== null
+                        ? 1 + 0.55 * Math.exp(-((dockHover - DOCK_APPS.length) ** 2) / 2.2)
+                        : 1
+                    }
+                    running={runningApps.has("trash")}
+                    full={childrenOf(state.files, TRASH).length > 0}
+                    onHover={() => setDockHover(DOCK_APPS.length)}
+                    onClick={() => openApp("trash")}
+                  />
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Overlays */}
           {overlay === "spotlight" && (
@@ -759,6 +952,22 @@ export function App() {
               events={state.events}
               onClear={() => setNotifLog([])}
               onClose={() => setOverlay(null)}
+            />
+          )}
+          {forceQuitOpen && (
+            <ForceQuitDialog
+              apps={forceQuitApps}
+              activeApp={activeApp}
+              onForceQuit={forceQuitApp}
+              onClose={() => setForceQuitOpen(false)}
+            />
+          )}
+          {screenSaverOn && (
+            <ScreenSaver
+              style={settings["screenSaverStyle"] ?? "golden-gate"}
+              now={now}
+              clock24={(settings["clock24"] ?? "off") === "on"}
+              onDismiss={() => setScreenSaverOn(false)}
             />
           )}
 
@@ -827,6 +1036,10 @@ export function App() {
         </>
       )}
 
+      {/* Night Shift warm tint */}
+      {phase === "desktop" && settings["nightShift"] === "on" && (
+        <div className="pointer-events-none absolute inset-0 z-[390] bg-[#ff9a3c] opacity-[0.13] mix-blend-multiply" />
+      )}
       {/* Brightness dimmer */}
       {phase === "desktop" && brightness < 100 && (
         <div
@@ -869,6 +1082,10 @@ function LoginScreen({
   onPower,
   isFullscreen,
   onToggleFullscreen,
+  hasPassword,
+  requirePassword,
+  showName,
+  clock24,
 }: {
   userName: string;
   now: Date;
@@ -876,19 +1093,57 @@ function LoginScreen({
   onPower: (a: "sleep" | "restart" | "shutdown") => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  hasPassword: boolean;
+  requirePassword: boolean;
+  showName: boolean;
+  clock24: boolean;
 }) {
   const [password, setPassword] = useState("");
   const [shake, setShake] = useState(false);
-  const submit = () => {
-    // No password is set on this machine; any entry (or none) logs in,
-    // but an empty submit shakes first like a real login window.
-    if (!password && !shake) {
-      setShake(true);
-      setTimeout(() => setShake(false), 450);
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const fail = (message: string) => {
+    setError(message);
+    setPassword("");
+    setShake(true);
+    setTimeout(() => setShake(false), 450);
+    inputRef.current?.focus();
+  };
+
+  const submit = async () => {
+    if (checking) return;
+    if (!requirePassword) {
+      // No password set (or not required after lock): click-to-enter.
+      if (!hasPassword && !password && !shake) {
+        setShake(true);
+        setTimeout(() => setShake(false), 450);
+        return;
+      }
+      onLogin();
       return;
     }
-    onLogin();
+    if (!password) {
+      fail("Enter your password.");
+      return;
+    }
+    setChecking(true);
+    try {
+      const res = await api.verifyPassword({ password });
+      if (res.ok) {
+        setError("");
+        onLogin();
+      } else {
+        fail("Incorrect password. Try again.");
+      }
+    } catch {
+      fail("Couldn't check the password. Try again.");
+    } finally {
+      setChecking(false);
+    }
   };
+
   return (
     <div className="absolute inset-0 flex flex-col items-center text-white">
       <div className="absolute inset-0 bg-black/25 backdrop-blur-[2px]" />
@@ -906,31 +1161,48 @@ function LoginScreen({
           {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
         </p>
         <p className="text-7xl font-bold tracking-tight">
-          {now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M/i, "")}
+          {now
+            .toLocaleTimeString("en-US", {
+              hour: "numeric",
+              minute: "2-digit",
+              hour12: !clock24,
+            })
+            .replace(/\s?[AP]M/i, "")}
         </p>
       </div>
       <div className="relative mt-auto flex flex-col items-center pb-[10vh]">
         <button
           type="button"
           aria-label={`Log in as ${userName}`}
-          onClick={onLogin}
+          onClick={() => {
+            if (requirePassword) inputRef.current?.focus();
+            else onLogin();
+          }}
           className="flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-br from-[#5a7d6a] to-[#22392f] text-4xl font-semibold shadow-2xl ring-2 ring-white/40 transition hover:scale-105"
         >
           {userName[0]?.toUpperCase() ?? "B"}
         </button>
-        <p className="mb-3 mt-3 text-xl font-semibold drop-shadow">{userName}</p>
+        {showName && (
+          <p className="mb-3 mt-3 text-xl font-semibold drop-shadow">{userName}</p>
+        )}
         <form
-          className={`flex items-center gap-2 ${shake ? "mac-shake" : ""}`}
+          className={`flex items-center gap-2 ${shake ? "mac-shake" : ""} ${showName ? "" : "mt-3"}`}
           onSubmit={(e) => {
             e.preventDefault();
-            submit();
+            void submit();
           }}
         >
           <input
+            name="password"
+            ref={inputRef}
             aria-label="Password"
             type="password"
+            autoComplete="current-password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              setError("");
+            }}
             placeholder="Enter Password"
             autoFocus
             className="h-9 w-52 rounded-full bg-white/25 px-4 text-center text-white placeholder-white/70 outline-none backdrop-blur-md focus:bg-white/35"
@@ -938,14 +1210,25 @@ function LoginScreen({
           <button
             type="submit"
             aria-label="Log in"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/25 text-lg backdrop-blur-md transition hover:bg-white/40"
+            disabled={checking}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/25 text-lg backdrop-blur-md transition hover:bg-white/40 disabled:opacity-50"
           >
-            →
+            {checking ? "…" : "→"}
           </button>
         </form>
-        <p className="mt-2.5 px-8 text-center text-[12px] text-white/75 drop-shadow">
-          No password set — click your picture, or type anything and press Enter.
-        </p>
+        {error ? (
+          <p role="alert" className="mt-2.5 px-8 text-center text-[12.5px] font-medium text-white drop-shadow">
+            {error}
+          </p>
+        ) : (
+          <p className="mt-2.5 px-8 text-center text-[12px] text-white/75 drop-shadow">
+            {requirePassword
+              ? "Enter your password to log in."
+              : hasPassword
+                ? "Click your picture to unlock."
+                : "No password set — click your picture, or type anything and press Enter."}
+          </p>
+        )}
         <p className="mt-1.5 max-w-md px-8 text-center text-[11.5px] leading-snug text-white/55 drop-shadow">
           A macOS-style desktop that runs in your browser — not a real Mac, so
           native Mac apps can't run here. Everything you make is saved.
@@ -1200,6 +1483,7 @@ function buildMenuItems(
     notify: (t: string, b: string) => void;
     isFullscreen: boolean;
     toggleFullscreen: () => void;
+    openForceQuit: () => void;
   },
 ): MenuEntry[] {
   const appName = appMeta(ctx.activeApp).name;
@@ -1214,7 +1498,7 @@ function buildMenuItems(
         { label: "System Settings…", action: () => ctx.openApp("settings") },
         { label: "App Store…", action: () => ctx.openApp("launchpad") },
         { separator: true, label: "" },
-        { label: "Force Quit…", shortcut: "⌥⌘⎋", action: () => ctx.activeWinId !== null && ctx.closeWin(ctx.activeWinId) },
+        { label: "Force Quit…", shortcut: "⌥⌘⎋", action: () => ctx.openForceQuit() },
         { separator: true, label: "" },
         { label: "Sleep", action: () => ctx.powerAction("sleep") },
         { label: "Restart…", action: () => ctx.powerAction("restart") },
@@ -1290,6 +1574,10 @@ function MenuBar({
   now,
   battery,
   wifiOn,
+  clock24,
+  showWifi,
+  showBattery,
+  showSpotlight,
   openMenu,
   setOpenMenu,
   isFullscreen,
@@ -1304,6 +1592,10 @@ function MenuBar({
   now: Date;
   battery: { level: number; charging: boolean } | null;
   wifiOn: boolean;
+  clock24: boolean;
+  showWifi: boolean;
+  showBattery: boolean;
+  showSpotlight: boolean;
   openMenu: string | null;
   setOpenMenu: (m: string | null) => void;
   isFullscreen: boolean;
@@ -1370,13 +1662,15 @@ function MenuBar({
       <span className="flex-1" />
       {battery && (
         <span className="hidden items-center gap-1 px-1.5 text-[12.5px] md:flex" title="Battery">
-          {battery.level}%
+          {showBattery && `${battery.level}%`}
           {battery.charging ? <BatteryCharging size={19} /> : <BatteryFull size={19} />}
         </span>
       )}
-      <span className="flex items-center px-1.5" title={wifiOn ? "Wi-Fi on" : "Wi-Fi off"}>
-        {wifiOn ? <Wifi size={16} /> : <WifiOff size={16} />}
-      </span>
+      {showWifi && (
+        <span className="flex items-center px-1.5" title={wifiOn ? "Wi-Fi on" : "Wi-Fi off"}>
+          {wifiOn ? <Wifi size={16} /> : <WifiOff size={16} />}
+        </span>
+      )}
       <button
         type="button"
         aria-label={isFullscreen ? "Exit full screen" : "Enter full screen"}
@@ -1400,17 +1694,19 @@ function MenuBar({
       >
         <SlidersHorizontal size={15} />
       </button>
-      <button
-        type="button"
-        aria-label="Spotlight search"
-        onClick={(e) => {
-          e.stopPropagation();
-          onSpotlight();
-        }}
-        className="flex h-7 items-center rounded px-2 hover:bg-white/15"
-      >
-        <Search size={15} />
-      </button>
+      {showSpotlight && (
+        <button
+          type="button"
+          aria-label="Spotlight search"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSpotlight();
+          }}
+          className="flex h-7 items-center rounded px-2 hover:bg-white/15"
+        >
+          <Search size={15} />
+        </button>
+      )}
       <button
         type="button"
         aria-label="Date, time, and notifications"
@@ -1423,7 +1719,13 @@ function MenuBar({
         <span className="mr-1.5 hidden md:inline">
           {now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
         </span>
-        <span>{now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+        <span>
+          {now.toLocaleTimeString("en-US", {
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: !clock24,
+          })}
+        </span>
       </button>
     </div>
   );
@@ -1437,6 +1739,7 @@ function DockIcon({
   scale,
   running,
   full,
+  vertical,
   onHover,
   onClick,
 }: {
@@ -1445,15 +1748,20 @@ function DockIcon({
   scale: number;
   running: boolean;
   full?: boolean;
+  vertical?: boolean;
   onHover: () => void;
   onClick: () => void;
 }) {
   const [tip, setTip] = useState(false);
   const size = Math.round(baseSize * scale);
   return (
-    <div className="relative flex flex-col items-center">
+    <div className={`relative flex items-center ${vertical ? "flex-row" : "flex-col"}`}>
       {tip && (
-        <span className="mac-menu pointer-events-none absolute -top-9 whitespace-nowrap px-2.5 py-1 text-[12.5px] font-medium">
+        <span
+          className={`mac-menu pointer-events-none absolute z-10 whitespace-nowrap px-2.5 py-1 text-[12.5px] font-medium ${
+            vertical ? "left-full ml-3" : "-top-9"
+          }`}
+        >
           {appMeta(app).name}
           {app === "trash" && full ? " (full)" : ""}
         </span>
@@ -1473,7 +1781,8 @@ function DockIcon({
         <AppIcon app={app} size={size} />
       </button>
       <span
-        className={`mt-0.5 h-1 w-1 rounded-full ${running ? "bg-white/90 shadow" : "bg-transparent"}`}
+        aria-hidden
+        className={`${vertical ? "ml-0.5" : "mt-0.5"} h-1 w-1 rounded-full ${running ? "bg-white/90 shadow" : "bg-transparent"}`}
       />
     </div>
   );
@@ -1663,17 +1972,17 @@ function ControlCenter({
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }) {
-  const toggle = (key: string) => {
-    const on = (os.settings[key] ?? "on") === "on";
+  const toggle = (key: string, dflt = "on") => {
+    const on = (os.settings[key] ?? dflt) === "on";
     os.setSetting(key, on ? "off" : "on");
   };
-  const tile = (key: string, label: string, icon: ReactNode, sub: string) => {
-    const on = (os.settings[key] ?? "on") === "on";
+  const tile = (key: string, label: string, icon: ReactNode, sub: string, dflt = "on") => {
+    const on = (os.settings[key] ?? dflt) === "on";
     return (
       <button
         type="button"
         aria-label={`${label} ${on ? "on" : "off"}`}
-        onClick={() => toggle(key)}
+        onClick={() => toggle(key, dflt)}
         className="flex items-center gap-2.5 rounded-2xl bg-black/5 p-3 text-left dark:bg-white/10"
       >
         <span
@@ -1697,10 +2006,10 @@ function ControlCenter({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="grid grid-cols-2 gap-2.5">
-        {tile("wifi", "Wi-Fi", <Wifi size={17} />, "HomeNetwork")}
+        {tile("wifi", "Wi-Fi", <Wifi size={17} />, os.settings["wifiNetwork"] ?? "HomeNetwork")}
         {tile("bluetooth", "Bluetooth", <Bluetooth size={17} />, "On")}
-        {tile("airdrop", "AirDrop", <span className="text-sm">◎</span>, "Contacts Only")}
-        {tile("focus", "Focus", <Moon size={17} />, "Do Not Disturb")}
+        {tile("airdrop", "AirDrop", <span className="text-sm">◎</span>, "Contacts Only", "off")}
+        {tile("focus", "Focus", <Moon size={17} />, "Do Not Disturb", "off")}
       </div>
       <button
         type="button"
@@ -1717,7 +2026,8 @@ function ControlCenter({
       </button>
       <button
         type="button"
-        aria-label={isFullscreen ? "Exit full screen" : "Enter full screen"}
+        aria-label="Full Screen"
+        aria-pressed={isFullscreen}
         onClick={onToggleFullscreen}
         className="mt-2.5 flex w-full items-center gap-2.5 rounded-2xl bg-black/5 p-3 text-left dark:bg-white/10"
       >
@@ -1836,5 +2146,190 @@ function NotificationCenter({
         Close
       </button>
     </div>
+  );
+}
+
+// ---------------- Force Quit Applications ----------------
+
+function ForceQuitDialog({
+  apps,
+  activeApp,
+  onForceQuit,
+  onClose,
+}: {
+  apps: AppId[];
+  activeApp: AppId;
+  onForceQuit: (app: AppId) => void;
+  onClose: () => void;
+}) {
+  const [selected, setSelected] = useState<AppId>(
+    apps.includes(activeApp) ? activeApp : (apps[0] ?? "finder"),
+  );
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Keep the selection valid as apps quit.
+  useEffect(() => {
+    if (!apps.includes(selected)) setSelected(apps[0] ?? "finder");
+  }, [apps, selected]);
+
+  useEffect(() => {
+    listRef.current?.focus();
+  }, []);
+
+  const selectedIndex = Math.max(0, apps.indexOf(selected));
+  const isFinder = selected === "finder";
+
+  const act = () => onForceQuit(selected);
+
+  return (
+    <div
+      className="absolute inset-0 z-[230] flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-label="Force Quit Applications"
+        className="mac-menu w-[min(380px,94vw)] overflow-hidden !rounded-[12px] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="relative flex h-[38px] items-center bg-[var(--sidebar-bg)] px-3">
+          <button
+            type="button"
+            aria-label="Close Force Quit window"
+            onClick={onClose}
+            className="group/dot flex h-5 w-5 items-center justify-center"
+          >
+            <span className="flex h-3 w-3 items-center justify-center rounded-full bg-[#ff5f57] text-black/60 shadow-inner">
+              <X size={8} strokeWidth={3.5} className="opacity-0 group-hover/dot:opacity-100" />
+            </span>
+          </button>
+          <span className="pointer-events-none absolute inset-x-0 text-center text-[13px] font-semibold text-[var(--win-text)]">
+            Force Quit Applications
+          </span>
+        </div>
+        <div className="px-5 pb-5 pt-3 text-[13px] text-[var(--win-text)]">
+          <p className="mb-3 leading-relaxed">
+            If an app doesn't respond, select it and click Force Quit.
+          </p>
+          <div
+            ref={listRef}
+            role="listbox"
+            aria-label="Running applications"
+            tabIndex={0}
+            className="max-h-64 overflow-y-auto rounded-lg bg-black/5 p-1 outline-none focus:ring-2 focus:ring-[var(--accent)] dark:bg-white/5"
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSelected(apps[Math.min(apps.length - 1, selectedIndex + 1)] ?? selected);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSelected(apps[Math.max(0, selectedIndex - 1)] ?? selected);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                act();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+              }
+            }}
+          >
+            {apps.map((app) => (
+              <button
+                key={app}
+                type="button"
+                role="option"
+                aria-selected={selected === app}
+                aria-label={appMeta(app).name}
+                onClick={() => setSelected(app)}
+                onDoubleClick={() => {
+                  setSelected(app);
+                  onForceQuit(app);
+                }}
+                className={`flex w-full items-center gap-3 rounded-md px-2.5 py-1.5 text-left ${
+                  selected === app
+                    ? "bg-[var(--accent)] text-white"
+                    : "hover:bg-black/5 dark:hover:bg-white/10"
+                }`}
+              >
+                <AppIcon app={app} size={30} />
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {appMeta(app).name}
+                </span>
+                {app === activeApp && app !== "finder" && (
+                  <span className={`text-[11px] ${selected === app ? "text-white/80" : "text-[var(--win-dim)]"}`}>
+                    Active
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md bg-black/10 px-4 py-1.5 font-medium dark:bg-white/10"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={act}
+              className="rounded-md bg-[var(--accent)] px-4 py-1.5 font-semibold text-white hover:brightness-110"
+            >
+              {isFinder ? "Relaunch" : "Force Quit"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Screen Saver ----------------
+
+function ScreenSaver({
+  style,
+  now,
+  clock24,
+  onDismiss,
+}: {
+  style: string;
+  now: Date;
+  clock24: boolean;
+  onDismiss: () => void;
+}) {
+  const time = now
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: !clock24 })
+    .replace(/\s?[AP]M/i, "");
+  const date = now.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+  return (
+    <button
+      type="button"
+      aria-label="Screen saver — click to wake"
+      onClick={onDismiss}
+      onKeyDown={onDismiss}
+      className="absolute inset-0 z-[320] flex flex-col items-center justify-center text-white"
+      style={
+        style === "golden-gate"
+          ? { background: wallpaperCss("golden-gate"), backgroundSize: "cover" }
+          : style === "drift"
+            ? undefined
+            : { background: "#000" }
+      }
+    >
+      {style === "drift" && <span className="mac-drift absolute inset-0" aria-hidden />}
+      <span className="relative text-center drop-shadow-lg">
+        <span className="block text-lg font-medium">{date}</span>
+        <span className="block text-8xl font-bold tracking-tight">{time}</span>
+        <span className="mt-4 block text-[13px] text-white/70">
+          Click or press any key to wake
+        </span>
+      </span>
+    </button>
   );
 }
