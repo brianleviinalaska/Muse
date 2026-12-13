@@ -383,13 +383,14 @@ export function SafariApp({ os }: AppProps) {
       const data = e.data as { type?: string; url?: string } | null;
       if (!data || data.type !== "safari-nav" || typeof data.url !== "string")
         return;
-      let ownerId = activeId;
+      let ownerId: number | null = null;
       for (const [tabId, frame] of frameRefs.current) {
         if (frame.contentWindow && frame.contentWindow === e.source) {
           ownerId = tabId;
           break;
         }
       }
+      if (ownerId === null) return;
       navigate(ownerId, urlToEntry(data.url));
     };
     window.addEventListener("message", onMessage);
@@ -602,6 +603,7 @@ export function SafariApp({ os }: AppProps) {
             title="YouTube video player"
             className="min-h-0 w-full flex-1 border-0"
             allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            sandbox="allow-scripts allow-same-origin allow-presentation"
             allowFullScreen
           />
           <div className="flex items-center gap-3 bg-[#1c1c1e] px-4 py-2.5 text-[12.5px] text-white/80">
@@ -639,7 +641,7 @@ export function SafariApp({ os }: AppProps) {
           src={entry.url}
           title={`Web page: ${hostOf(entry.url)}`}
           className="h-full w-full border-0 bg-white"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+          sandbox="allow-scripts allow-forms allow-popups allow-presentation"
           allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
           referrerPolicy="strict-origin-when-cross-origin"
         />,
@@ -707,7 +709,7 @@ export function SafariApp({ os }: AppProps) {
         srcDoc={page.html}
         title={page.title || `Web page: ${hostOf(entry.url)}`}
         className="h-full w-full border-0 bg-white"
-        sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation"
+        sandbox="allow-scripts allow-forms allow-popups allow-presentation"
         allow="fullscreen; autoplay; encrypted-media; picture-in-picture; clipboard-write"
       />,
     );
@@ -716,15 +718,17 @@ export function SafariApp({ os }: AppProps) {
   return (
     <div className="flex h-full flex-col text-[13px] text-[var(--win-text)]">
       {/* Tab bar */}
-      <div className="flex items-end gap-1 overflow-x-auto bg-[var(--sidebar-bg)] px-2 pt-1.5">
+      <div className="mac-toolbar flex items-center gap-1.5 overflow-x-auto px-2.5 py-[6px]">
         {tabs.map((t) => {
           const entry = t.history[t.index] ?? { kind: "start" as const };
           const label = entryLabel(entry, titles);
           return (
             <div
               key={t.id}
-              className={`group flex max-w-44 shrink-0 items-center gap-1 rounded-t-lg px-2.5 py-1.5 ${
-                t.id === activeId ? "bg-[var(--win-bg)]" : "bg-black/5 dark:bg-white/5"
+              className={`group flex h-[30px] w-44 shrink-0 items-center gap-1 rounded-[8px] px-2.5 transition ${
+                t.id === activeId
+                  ? "bg-[var(--win-bg)] shadow-[0_1px_5px_rgba(0,0,0,0.22),inset_0_0_0_0.5px_rgba(0,0,0,0.06)]"
+                  : "bg-black/5 hover:bg-black/9 dark:bg-white/6 dark:hover:bg-white/10"
               }`}
             >
               <button
@@ -750,14 +754,14 @@ export function SafariApp({ os }: AppProps) {
           type="button"
           aria-label="New tab"
           onClick={() => newTab()}
-          className="mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-black/10 dark:hover:bg-white/10"
+          className="flex h-[28px] w-[30px] shrink-0 items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
         >
           <Plus size={15} />
         </button>
       </div>
 
       {/* Toolbar */}
-      <div className="relative flex items-center gap-0.5 border-b border-[var(--win-border)] px-1.5 py-1.5">
+      <div className="mac-toolbar relative flex items-center gap-0.5 px-2 py-[6px]">
         <ToolbarBtn label="Back" onClick={() => step(-1)} disabled={active.index <= 0}>
           <ChevronLeft size={18} />
         </ToolbarBtn>
@@ -782,7 +786,7 @@ export function SafariApp({ os }: AppProps) {
           <Home size={16} />
         </ToolbarBtn>
         <form
-          className="mx-1 min-w-0 flex-1"
+          className="mx-auto min-w-0 w-full max-w-[560px] flex-1 px-2"
           onSubmit={(e) => {
             e.preventDefault();
             go(address);
@@ -813,7 +817,7 @@ export function SafariApp({ os }: AppProps) {
               autoCorrect="off"
               autoComplete="off"
               spellCheck={false}
-              className="h-8 w-full rounded-lg bg-black/10 pl-8 pr-3 text-center outline-none focus:text-left focus:ring-2 focus:ring-[var(--accent)] dark:bg-white/10"
+              className="mac-searchfield h-[30px] w-full !rounded-[9px] pl-8 pr-3 text-center text-[13.5px] placeholder:text-[var(--win-dim)] focus:text-left"
             />
           </div>
         </form>
@@ -834,7 +838,7 @@ export function SafariApp({ os }: AppProps) {
             onClick={() =>
               patchTab(activeId, { mode: active.mode === "live" ? "proxy" : "live" })
             }
-            className={`flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium ${
+            className={`flex h-[28px] shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium ${
               active.mode === "live"
                 ? "bg-[var(--accent)] text-white"
                 : "text-[var(--win-dim)] hover:bg-black/10 hover:text-[var(--win-text)] dark:hover:bg-white/10"
@@ -865,12 +869,12 @@ export function SafariApp({ os }: AppProps) {
             rel="noreferrer"
             aria-label="Open in new tab"
             title="Open in new tab"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--win-dim)] hover:bg-black/10 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+            className="flex h-[28px] w-[30px] shrink-0 items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
           >
             <ExternalLink size={16} />
           </a>
         ) : (
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center text-[var(--win-dim)] opacity-30">
+          <span className="flex h-[28px] w-[30px] shrink-0 items-center justify-center text-[var(--win-dim)] opacity-30">
             <ExternalLink size={16} />
           </span>
         )}

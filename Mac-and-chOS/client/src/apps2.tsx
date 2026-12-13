@@ -5,6 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Trash2, Upload } from "lucide-react";
 import { HOME, childrenOf, fileAt, type AppProps } from "./os";
 import { ToolbarBtn } from "./apps1";
+import { actionFields } from "./shims";
+
+const FIELDS = actionFields();
 
 // ---------------- Calculator ----------------
 
@@ -82,11 +85,11 @@ export function CalculatorApp() {
   ];
 
   return (
-    <div className="flex h-full flex-col bg-[#1c1c1e] p-3 text-white">
-      <div className="flex flex-1 items-end justify-end px-2 pb-2">
-        <span className="text-5xl font-light tabular-nums" aria-live="polite">{display}</span>
+    <div className="flex h-full flex-col bg-[#242426] p-3 text-white">
+      <div className="flex flex-1 items-end justify-end px-2 pb-3">
+        <span className="text-[54px] font-light leading-none tracking-[-0.02em] tabular-nums" aria-live="polite">{display}</span>
       </div>
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-[7px]">
         {keys.map((k, i) => (
           <button
             key={i}
@@ -108,7 +111,7 @@ export function CalculatorApp() {
               )[k.label] ?? k.label
             }
             onClick={k.fn}
-            className={`flex h-14 items-center justify-center rounded-full text-xl font-medium transition active:brightness-125 ${
+            className={`flex h-[52px] items-center justify-center rounded-[13px] text-[21px] font-normal shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition active:brightness-140 ${
               k.label === "0" ? "col-span-2 justify-start pl-6" : ""
             } ${
               k.kind === "op"
@@ -116,8 +119,8 @@ export function CalculatorApp() {
                   ? "bg-white text-[#ff9f0a]"
                   : "bg-[#ff9f0a] text-white"
                 : k.kind === "fn"
-                  ? "bg-[#a5a5a5] text-black"
-                  : "bg-[#333336] text-white"
+                  ? "bg-[#5c5c60] text-white"
+                  : "bg-[#3a3a3e] text-white"
             }`}
           >
             {k.label}
@@ -263,7 +266,7 @@ export function CalendarApp({ os }: AppProps) {
           }}
         >
           <input
-            name="title"
+            {...FIELDS.addEvent.title}
             aria-label="Event title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -272,7 +275,7 @@ export function CalendarApp({ os }: AppProps) {
           />
           {titleError && <p className="text-[12px] text-[#ff453a]">{titleError}</p>}
           <input
-            name="time"
+            {...FIELDS.addEvent.time}
             aria-label="Event time"
             type="time"
             value={time}

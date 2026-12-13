@@ -12,16 +12,19 @@ type PointerEvent as ReactPointerEvent,
 type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fileToBase64 } from "./shims";
 import {
 BatteryCharging,
 BatteryFull,
 Bluetooth,
 Maximize,
+Mic,
 Minimize,
 Minus,
 Moon,
 Plus,
 Power,
+Radio,
 Search,
 SlidersHorizontal,
 Wifi,
@@ -29,22 +32,19 @@ WifiOff,
 X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+import { actionFields } from "./shims";
 
-// Standalone replacement for the Muse SDK helper: read a File as base64.
-function fileToBase64(file: File): Promise<{ dataBase64: string; mimeType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => {
-      const url = String(reader.result ?? "");
-      resolve({ dataBase64: url.split(",")[1] ?? "", mimeType: file.type || "application/octet-stream" });
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const FIELDS = actionFields();
 import {
+ACCOUNT_NAME,
 APPS,
 AppIcon,
+INSTALLED_APPS,
+MirroredIcon,
+makeMirroredApp,
+parseAppsImport,
+parseMirroredApps,
+type MirroredApp,
 AppleLogo,
 DOCK_APPS,
 FileGlyph,
@@ -57,15 +57,40 @@ nameOf,
 uniquePath,
 wallpaperCss,
 type AppId,
+type AppProps,
 type OS,
 type VFile,
 type WinState,
 } from "./os";
-import { FinderApp, MenuItem, NotesApp, TerminalApp, TextEditApp } from "./apps1";
+import { FinderApp, MenuItem, MirroredAppsControls, NotesApp, TerminalApp, TextEditApp } from "./apps1";
 import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
 import { SafariApp } from "./safari";
 import { SpotifyApp } from "./spotify";
 import { SettingsApp } from "./settings";
+import { ContactsApp, MailApp, MessagesApp, RemindersApp } from "./apps3";
+import {
+  AppStoreApp,
+  BooksApp,
+  MapsApp,
+  NewsApp,
+  PodcastsApp,
+  StocksApp,
+  TvApp,
+  WeatherApp,
+} from "./apps4";
+import {
+  ActivityMonitorApp,
+  ChessApp,
+  DiskUtilityApp,
+  FaceTimeApp,
+  FindMyApp,
+  FreeformApp,
+  PhotoBoothApp,
+  PreviewApp,
+  QuickTimeApp,
+  TimeMachineApp,
+  VoiceMemosApp,
+} from "./apps5";
 
 type State = ApiResponse<typeof api, "getState">;
 type Phase = "boot" | "login" | "desktop" | "sleep" | "off";
@@ -106,7 +131,12 @@ export function App() {
   const appearance = settings["appearance"] ?? "dark";
   const dark = appearance === "auto" ? systemDark : appearance !== "light";
   const accent = settings["accent"] ?? "#b5654a";
-  const userName = settings["userName"] ?? "Brian";
+  // Account identity is Brianleviinalaska; the old "Brian" default maps
+  // to it. Renaming in Settings still works for any other name.
+  const userName =
+    !settings["userName"] || settings["userName"] === "Brian"
+      ? ACCOUNT_NAME
+      : settings["userName"];
   const wallpaper =
     settings["wallpaper"] === "custom" && settings["wallpaperCustom"]
       ? `url(${settings["wallpaperCustom"]}) center/cover no-repeat`
@@ -130,7 +160,13 @@ export function App() {
   const [windows, setWindows] = useState<WinState[]>([]);
   const [activeWinId, setActiveWinId] = useState<number | null>(null);
   const [overlay, setOverlay] = useState<
-    "spotlight" | "launchpad" | "control" | "notifications" | null
+    | "spotlight"
+    | "launchpad"
+    | "control"
+    | "notifications"
+    | "mission"
+    | "siri"
+    | null
   >(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [desktopMenu, setDesktopMenu] = useState<{ x: number; y: number } | null>(null);
@@ -144,6 +180,10 @@ export function App() {
   const [fsFallback, setFsFallback] = useState(false);
   const isFullscreen = realFullscreen || fsFallback;
   const [forceQuitOpen, setForceQuitOpen] = useState(false);
+  const [localMacApps, setLocalMacApps] = useState(false);
+  const [messagesBridge, setMessagesBridge] = useState(false);
+  const [mailBridge, setMailBridge] = useState(false);
+  const [standalone, setStandalone] = useState(false);
   const [loginReason, setLoginReason] = useState<"boot" | "lock" | "logout" | "sleep">("boot");
   const [screenSaverOn, setScreenSaverOn] = useState(false);
   const zRef = useRef(10);
@@ -158,7 +198,7 @@ export function App() {
 
   useEffect(() => {
     if (phase !== "boot") return;
-    const t = setTimeout(() => setPhase("login"), 700);
+    const t = setTimeout(() => setPhase("login"), 320);
     return () => clearTimeout(t);
   }, [phase]);
 
@@ -351,6 +391,167 @@ export function App() {
     [patchState, persist],
   );
 
+  // Mirrored apps from Brian's real Mac (see os.tsx). Persisted in
+  // settings; deduped against installed apps and each other.
+  const mirroredApps = useMemo(
+    () => parseMirroredApps(settings["mirroredApps.v1"]),
+    [settings],
+  );
+  const saveMirroredApps = useCallback(
+    (apps: MirroredApp[]) => {
+      const value = JSON.stringify(apps.slice(0, 300));
+      patchState((st) => ({
+        ...st,
+        settings: { ...st.settings, "mirroredApps.v1": value },
+      }));
+      persist(api.setSetting({ key: "mirroredApps.v1", value }));
+    },
+    [patchState, persist],
+  );
+  const addMirroredApps = useCallback(
+    (
+      list: Array<{ name: string; path?: string; color?: string; symbol?: string }>,
+      source: MirroredApp["source"],
+    ): number => {
+      const installedNames = new Set(INSTALLED_APPS.map((a) => a.name.toLowerCase()));
+      const seen = new Set(mirroredApps.map((a) => a.name.toLowerCase()));
+      const fresh: MirroredApp[] = [];
+      for (const item of list) {
+        const clean = item.name.replace(/\.app$/i, "").trim();
+        if (!clean || installedNames.has(clean.toLowerCase()) || seen.has(clean.toLowerCase()))
+          continue;
+        seen.add(clean.toLowerCase());
+        fresh.push(makeMirroredApp(clean, source, item));
+      }
+      if (fresh.length > 0) saveMirroredApps([...mirroredApps, ...fresh]);
+      return fresh.length;
+    },
+    [mirroredApps, saveMirroredApps],
+  );
+  const removeMirroredApp = useCallback(
+    (id: string) => saveMirroredApps(mirroredApps.filter((a) => a.id !== id)),
+    [mirroredApps, saveMirroredApps],
+  );
+  // Standalone mode on Brian's Mac: the local server scans
+  // /Applications and serves the list, so mirroring is automatic.
+  // In the Muse space (inside an iframe) this never runs — a browser
+  // space cannot read his Mac, and the import flow covers that case.
+  const localSyncRef = useRef(false);
+  useEffect(() => {
+    if (localSyncRef.current) return;
+    if (typeof window === "undefined" || window.self !== window.top) return;
+    // Only the standalone server on Brian's own Mac serves this; never
+    // probe for it from the Muse space or any hosted copy.
+    if (!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)) return;
+    localSyncRef.current = true;
+    void (async () => {
+      // Standalone bridges: the local server reports whether it can
+      // send through the real Messages / Mail apps on this Mac.
+      for (const [endpoint, apply] of [
+        ["./api/messages-bridge", setMessagesBridge],
+        ["./api/mail-bridge", setMailBridge],
+      ] as const) {
+        try {
+          const res = await fetch(endpoint, {
+            headers: { Accept: "application/json" },
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { available?: boolean };
+            if (data.available) {
+              apply(true);
+              setStandalone(true);
+            }
+          }
+        } catch {
+          /* no bridge; that app stays local-only */
+        }
+      }
+      for (const endpoint of ["./local-apps.json", "./api/local-apps"]) {
+        try {
+          const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
+          if (!res.ok) continue;
+          const list = parseAppsImport(await res.text());
+          if (list.length === 0) continue;
+          setLocalMacApps(true);
+          setStandalone(true);
+          addMirroredApps(list, "local");
+          return;
+        } catch {
+          /* not standalone mode */
+        }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Sends one iMessage through the standalone local server, which hands
+  // it to the real Messages app on Brian's Mac (AppleScript). Only ever
+  // called from Brian's explicit Send click in Messages; never automatic.
+  const sendIMessage = useCallback(
+    async (to: string, text: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch("./send-imessage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ to, text }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (res.ok && data.ok !== false) return { ok: true };
+        return {
+          ok: false,
+          error: data.error ?? `The local server answered ${res.status}.`,
+        };
+      } catch {
+        return { ok: false, error: "Couldn't reach the local server on this Mac." };
+      }
+    },
+    [],
+  );
+  // Sends one email through the standalone local server, which hands
+  // it to the real Mail app on Brian's Mac (AppleScript). Only ever
+  // called from Brian's explicit Send click in Mail; never automatic.
+  const sendMail = useCallback(
+    async (
+      to: string,
+      subject: string,
+      body: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch("./send-mail", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ to, subject, body }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (res.ok && data.ok !== false) return { ok: true };
+        return {
+          ok: false,
+          error: data.error ?? `The local server answered ${res.status}.`,
+        };
+      } catch {
+        return { ok: false, error: "Couldn't reach the local server on this Mac." };
+      }
+    },
+    [],
+  );
+  const launchMirroredApp = useCallback(async (app: MirroredApp): Promise<boolean> => {
+    try {
+      const res = await fetch("./launch-app", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: app.name, path: app.path ?? "" }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const os: OS = useMemo(
     () => ({
       files: state.files,
@@ -362,6 +563,17 @@ export function App() {
       hasPassword: state.hasPassword,
       lockScreen,
       openApp: (app, opts) => openApp(app, opts),
+      mirroredApps,
+      addMirroredApps,
+      removeMirroredApp,
+      openMirroredApp: (app) => openApp("mirrored", { path: app.id, title: app.name }),
+      localMacApps,
+      launchMirroredApp,
+      messagesBridge,
+      sendIMessage,
+      standalone,
+      mailBridge,
+      sendMail,
       openFile: (path) => openFile(path),
       writeFile: (path, content) => {
         patchState((s) => {
@@ -466,7 +678,7 @@ export function App() {
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, lockScreen, patchState, persist, notify, queryClient],
+    [state, settings, dark, accent, userName, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
   );
 
   // ---- window management ----
@@ -476,7 +688,7 @@ export function App() {
   }, []);
 
   const openApp = useCallback(
-    (app: AppId, opts?: { path?: string; pane?: string; forceNew?: boolean }) => {
+    (app: AppId, opts?: { path?: string; pane?: string; forceNew?: boolean; title?: string }) => {
       if (app === "launchpad") {
         setOverlay("launchpad");
         return;
@@ -500,7 +712,7 @@ export function App() {
                   minimized: false,
                   payloadPath: opts?.path ?? w.payloadPath,
                   payloadPane: opts?.pane ?? w.payloadPane,
-                  title: windowTitle(app, opts?.path),
+                  title: opts?.title ?? windowTitle(app, opts?.path),
                 }
               : w,
           );
@@ -516,7 +728,7 @@ export function App() {
         const win: WinState = {
           id: winIdRef.current++,
           app,
-          title: windowTitle(app, opts?.path),
+          title: opts?.title ?? windowTitle(app, opts?.path),
           x: small ? 6 : Math.max(8, (vw - w) / 2 - 60 + cascade),
           y: small ? 40 : Math.max(38, (vh - h) / 2 - 36 + cascade),
           w,
@@ -539,7 +751,10 @@ export function App() {
       const f = fileAt(state.files, path);
       if (!f) return;
       if (f.kind === "dir") openApp("finder", { path });
-      else if (f.kind === "image") openApp("photos", { path });
+      else if (f.kind === "image") openApp("preview", { path });
+      else if (/\.(mp4|mov|webm|mp3|m4a|wav|ogg)$/i.test(f.name))
+        openApp("quicktime", { path });
+      else if (/\.pdf$/i.test(f.name)) openApp("preview", { path });
       else openApp("textedit", { path });
     },
     [state.files, openApp],
@@ -547,7 +762,18 @@ export function App() {
 
   // Keep os.openApp/openFile pointing at the latest callbacks.
   const osRef = useRef(os);
-  osRef.current = { ...os, openApp, openFile };
+  osRef.current = {
+    ...os,
+    openApp,
+    openFile,
+    processes: Array.from(new Set(windows.map((w) => w.app))).map((app) => ({
+      app,
+      name: appMeta(app).name,
+      windows: windows.filter((w) => w.app === app).length,
+    })),
+    quitApp: (app: AppId) =>
+      setWindows((ws) => ws.filter((w) => w.app !== app)),
+  };
   const liveOs = osRef.current;
 
   const closeWin = useCallback((id: number) => {
@@ -642,6 +868,9 @@ export function App() {
         e.preventDefault();
         setOpenMenu(null);
         setForceQuitOpen(true);
+      } else if (e.key === "F3" || (e.ctrlKey && e.key === "ArrowUp")) {
+        e.preventDefault();
+        setOverlay((o) => (o === "mission" ? null : "mission"));
       } else if ((e.metaKey || e.ctrlKey) && e.code === "Space") {
         e.preventDefault();
         setOverlay((o) => (o === "spotlight" ? null : "spotlight"));
@@ -733,11 +962,12 @@ export function App() {
 
   const themeVars = {
     "--accent": accent,
-    "--win-bg": dark ? "#232326" : "#f6f6f8",
+    "--win-bg": dark ? "#26262a" : "#f5f5f7",
     "--win-text": dark ? "#f2f2f7" : "#1c1c1e",
-    "--win-dim": dark ? "#9a9aa2" : "#6e6e73",
-    "--win-border": dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.1)",
-    "--sidebar-bg": dark ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.035)",
+    "--win-dim": dark ? "#98989f" : "#6e6e73",
+    "--win-border": dark ? "rgba(255,255,255,0.11)" : "rgba(0,0,0,0.09)",
+    "--sidebar-bg": dark ? "rgba(58,58,64,0.55)" : "rgba(232,232,238,0.72)",
+    "--toolbar-bg": dark ? "#323237" : "#ececf0",
   } as CSSProperties;
 
   if (stateQuery.isPending && phase === "boot") {
@@ -835,9 +1065,14 @@ export function App() {
                 onSelect={() => setSelectedDesktop("hd")}
                 onOpen={() => openApp("finder", { path: HOME })}
               >
-                <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-gradient-to-b from-[#e8e8ec] to-[#b9b9c2] text-2xl shadow">
-                  💽
-                </span>
+                <svg viewBox="0 0 100 100" className="h-12 w-12 drop-shadow-[0_3px_6px_rgba(0,0,0,0.4)]" aria-hidden>
+                  <rect x="8" y="26" width="84" height="48" rx="9" fill="#d9dce1" stroke="rgba(0,0,0,0.25)" strokeWidth="1.6" />
+                  <rect x="8" y="26" width="84" height="20" rx="9" fill="#f2f3f6" />
+                  <rect x="8" y="40" width="84" height="6" fill="#f2f3f6" />
+                  <circle cx="50" cy="50" r="15" fill="#b9bec7" stroke="rgba(0,0,0,0.18)" strokeWidth="1.4" />
+                  <circle cx="50" cy="50" r="5" fill="#8e959f" />
+                  <circle cx="83" cy="66" r="3" fill="#30d158" />
+                </svg>
               </DesktopIcon>
               {childrenOf(state.files, `${HOME}/Desktop`).map((f) => (
                 <DesktopIcon
@@ -890,6 +1125,7 @@ export function App() {
             isFullscreen={isFullscreen}
             onToggleFullscreen={toggleFullscreen}
             onSpotlight={() => setOverlay(overlay === "spotlight" ? null : "spotlight")}
+            onSiri={() => setOverlay(overlay === "siri" ? null : "siri")}
             onControl={() => setOverlay(overlay === "control" ? null : "control")}
             onNotifications={() => setOverlay(overlay === "notifications" ? null : "notifications")}
             menuItems={(name) =>
@@ -922,6 +1158,18 @@ export function App() {
                 : pos === "right"
                   ? "absolute inset-y-0 right-0 z-[120] flex items-center"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-[120] flex justify-center pb-safe";
+            const runningExtra = Array.from(runningApps).filter(
+              (a) => !DOCK_APPS.includes(a) && a !== "trash" && a !== "mirrored",
+            );
+            const dockList: Array<{ key: string; app: AppId; mirrored?: MirroredApp }> = [
+              ...DOCK_APPS.map((app) => ({ key: app, app })),
+              ...liveOs.mirroredApps.map((m) => ({
+                key: m.id,
+                app: "mirrored" as AppId,
+                mirrored: m,
+              })),
+              ...runningExtra.map((app) => ({ key: app, app })),
+            ];
             const hideCls = !autohide
               ? ""
               : pos === "left"
@@ -932,17 +1180,18 @@ export function App() {
             return (
               <div className={wrapCls}>
                 <div
-                  className={`pointer-events-auto flex gap-1 rounded-[22px] transition-transform duration-300 ${
+                  className={`pointer-events-auto flex gap-[3px] rounded-[26px] transition-transform duration-300 ${
                     vertical
-                      ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-1.5 py-2"
-                      : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 py-1.5"
-                  } ${hideCls} ${dark ? "mac-glass" : "mac-glass-light"}`}
+                      ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-[7px] py-2"
+                      : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 pb-[5px] pt-[7px]"
+                  } ${hideCls} ${dark ? "mac-glass text-white" : "mac-glass-light text-black/75"}`}
                   onMouseLeave={() => setDockHover(null)}
                 >
-                  {DOCK_APPS.map((app, i) => (
+                  {dockList.map((entry, i) => (
                     <DockIcon
-                      key={app}
-                      app={app}
+                      key={entry.key}
+                      app={entry.app}
+                      mirrored={entry.mirrored}
                       baseSize={dockSize}
                       vertical={vertical}
                       scale={
@@ -950,15 +1199,26 @@ export function App() {
                           ? 1 + 0.55 * Math.exp(-((dockHover - i) ** 2) / 2.2)
                           : 1
                       }
-                      running={runningApps.has(app)}
+                      running={
+                        entry.mirrored
+                          ? windows.some(
+                              (w) => w.app === "mirrored" && w.payloadPath === entry.mirrored!.id,
+                            )
+                          : runningApps.has(entry.app)
+                      }
                       onHover={() => setDockHover(i)}
-                      onClick={() => openApp(app)}
+                      onClick={() =>
+                        entry.mirrored
+                          ? liveOs.openMirroredApp(entry.mirrored)
+                          : openApp(entry.app)
+                      }
                     />
                   ))}
                   <div
-                    className={`self-stretch ${vertical ? "my-1 h-px" : "mx-1 w-px"} ${
-                      dark ? "bg-white/25" : "bg-black/20"
-                    }`}
+                    aria-hidden
+                    className={`shrink-0 self-center rounded-full ${
+                      vertical ? "my-1.5 h-px w-9" : "mx-1.5 h-11 w-px"
+                    } ${dark ? "bg-white/28" : "bg-black/22"}`}
                   />
                   <DockIcon
                     app="trash"
@@ -966,12 +1226,12 @@ export function App() {
                     vertical={vertical}
                     scale={
                       magnify && dockHover !== null
-                        ? 1 + 0.55 * Math.exp(-((dockHover - DOCK_APPS.length) ** 2) / 2.2)
+                        ? 1 + 0.55 * Math.exp(-((dockHover - dockList.length) ** 2) / 2.2)
                         : 1
                     }
                     running={runningApps.has("trash")}
                     full={childrenOf(state.files, TRASH).length > 0}
-                    onHover={() => setDockHover(DOCK_APPS.length)}
+                    onHover={() => setDockHover(dockList.length)}
                     onClick={() => openApp("trash")}
                   />
                 </div>
@@ -989,7 +1249,7 @@ export function App() {
             />
           )}
           {overlay === "launchpad" && (
-            <Launchpad onClose={() => setOverlay(null)} openApp={openApp} />
+            <Launchpad onClose={() => setOverlay(null)} openApp={openApp} runningApps={runningApps} os={liveOs} />
           )}
           {overlay === "control" && (
             <ControlCenter
@@ -998,6 +1258,26 @@ export function App() {
               onClose={() => setOverlay(null)}
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}
+            />
+          )}
+          {overlay === "mission" && (
+            <MissionControl
+              windows={windows}
+              wallpaper={wallpaper}
+              onClose={() => setOverlay(null)}
+              onPick={(id) => {
+                focusWin(id);
+                setOverlay(null);
+              }}
+              openApp={openApp}
+            />
+          )}
+          {overlay === "siri" && (
+            <SiriPanel
+              os={liveOs}
+              userName={userName}
+              onClose={() => setOverlay(null)}
+              openApp={openApp}
             />
           )}
           {overlay === "notifications" && (
@@ -1028,7 +1308,7 @@ export function App() {
 
           {desktopMenu && (
             <div
-              className="mac-menu fixed z-[200] w-56 py-1 text-[13px]"
+              className="mac-menu fixed z-[200] w-60 p-[5px] text-[13px]"
               style={{
                 left: Math.min(desktopMenu.x, window.innerWidth - 240),
                 top: Math.min(desktopMenu.y, window.innerHeight - 220),
@@ -1048,7 +1328,7 @@ export function App() {
                   setDesktopMenu(null);
                 }}
               />
-              <div className="my-1 h-px bg-black/10 dark:bg-white/15" />
+              <div className="mx-2.5 my-[5px] h-px bg-black/10 dark:bg-white/15" />
               <MenuItem
                 label={isFullscreen ? "Exit Full Screen" : "Enter Full Screen"}
                 shortcut="⌃⌘F"
@@ -1075,16 +1355,16 @@ export function App() {
           )}
 
           {/* Toasts */}
-          <div className="pointer-events-none absolute right-3 top-10 z-[210] flex w-80 max-w-[86vw] flex-col gap-2">
+          <div className="pointer-events-none absolute right-3 top-[38px] z-[210] flex w-[344px] max-w-[88vw] flex-col gap-2">
             {toasts.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}
-                className="mac-toast mac-menu pointer-events-auto px-3.5 py-2.5 text-left"
+                className="mac-toast mac-menu pointer-events-auto !rounded-[18px] px-4 py-3 text-left"
               >
                 <span className="block text-[13px] font-semibold">{t.title}</span>
-                <span className="block text-[12.5px] opacity-80">{t.body}</span>
+                <span className="block text-[12.5px] leading-snug opacity-82">{t.body}</span>
               </button>
             ))}
           </div>
@@ -1111,6 +1391,8 @@ function windowTitle(app: AppId, path?: string): string {
   if (app === "finder") return path ? (path === "/" ? "Mac-and-chOS HD" : nameOf(path)) : "Finder";
   if (app === "trash") return "Trash";
   if (app === "textedit") return path ? nameOf(path) : "Untitled";
+  if (app === "preview" || app === "quicktime")
+    return path ? nameOf(path) : appMeta(app).name;
   if (app === "terminal") return "brian — zsh";
   return appMeta(app).name;
 }
@@ -1120,14 +1402,13 @@ function windowTitle(app: AppId, path?: string): string {
 function BootScreen() {
   return (
     <div className="flex h-full flex-col items-center justify-center bg-black text-white">
-      <AppleLogo size={92} />
-      <div className="mt-14 h-[5px] w-52 overflow-hidden rounded-full bg-white/25">
+      <AppleLogo size={104} />
+      <div className="mt-16 h-[6px] w-[210px] overflow-hidden rounded-full bg-white/28">
         <div
           className="h-full rounded-full bg-white"
-          style={{ animation: "mac-boot-bar 0.65s ease-out forwards" }}
+          style={{ animation: "mac-boot-bar 0.3s ease-out forwards" }}
         />
       </div>
-      <p className="mt-6 text-sm font-medium text-white/70">Mac-and-chOS</p>
     </div>
   );
 }
@@ -1203,7 +1484,7 @@ function LoginScreen({
 
   return (
     <div className="absolute inset-0 flex flex-col items-center text-white">
-      <div className="absolute inset-0 bg-black/25 backdrop-blur-[2px]" />
+      <div className="absolute inset-0 bg-black/18 backdrop-blur-[3px]" />
       <button
         type="button"
         aria-label={isFullscreen ? "Exit full screen" : "Enter full screen"}
@@ -1213,11 +1494,11 @@ function LoginScreen({
       >
         {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
       </button>
-      <div className="relative mt-[9vh] text-center drop-shadow-lg">
-        <p className="text-lg font-medium">
+      <div className="relative mt-[8vh] text-center [text-shadow:0_2px_18px_rgba(0,0,0,0.45)]">
+        <p className="text-[21px] font-semibold tracking-tight">
           {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
         </p>
-        <p className="text-7xl font-bold tracking-tight">
+        <p className="text-[86px] font-bold leading-[1.04] tracking-[-0.02em]">
           {now
             .toLocaleTimeString("en-US", {
               hour: "numeric",
@@ -1235,12 +1516,12 @@ function LoginScreen({
             if (requirePassword) inputRef.current?.focus();
             else onLogin();
           }}
-          className="flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-br from-[#5a7d6a] to-[#22392f] text-4xl font-semibold shadow-2xl ring-2 ring-white/40 transition hover:scale-105"
+          className="flex h-[96px] w-[96px] items-center justify-center rounded-full bg-gradient-to-br from-[#6b8f7a] via-[#44634f] to-[#22392f] text-4xl font-semibold shadow-[0_14px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/45 transition hover:scale-[1.04] active:scale-[0.98]"
         >
           {userName[0]?.toUpperCase() ?? "B"}
         </button>
         {showName && (
-          <p className="mb-3 mt-3 text-xl font-semibold drop-shadow">{userName}</p>
+          <p className="mb-3.5 mt-3.5 text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">{userName}</p>
         )}
         <form
           className={`flex items-center gap-2 ${shake ? "mac-shake" : ""} ${showName ? "" : "mt-3"}`}
@@ -1250,7 +1531,7 @@ function LoginScreen({
           }}
         >
           <input
-            name="password"
+            {...FIELDS.verifyPassword.password}
             ref={inputRef}
             aria-label="Password"
             type="password"
@@ -1262,13 +1543,13 @@ function LoginScreen({
             }}
             placeholder="Enter Password"
             autoFocus
-            className="h-9 w-52 rounded-full bg-white/25 px-4 text-center text-white placeholder-white/70 outline-none backdrop-blur-md focus:bg-white/35"
+            className="h-[34px] w-[208px] rounded-full bg-white/28 px-4 text-center text-[14px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35),inset_0_1px_4px_rgba(0,0,0,0.18)] placeholder-white/75 outline-none backdrop-blur-xl transition focus:bg-white/38 focus:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.5),0_0_0_3px_rgba(255,255,255,0.25)]"
           />
           <button
             type="submit"
             aria-label="Log in"
             disabled={checking}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/25 text-lg backdrop-blur-md transition hover:bg-white/40 disabled:opacity-50"
+            className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-white/28 text-[17px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)] backdrop-blur-xl transition hover:bg-white/42 active:scale-95 disabled:opacity-50"
           >
             {checking ? "…" : "→"}
           </button>
@@ -1286,12 +1567,11 @@ function LoginScreen({
                 : "No password set — click your picture, or type anything and press Enter."}
           </p>
         )}
-        <p className="mt-1.5 max-w-md px-8 text-center text-[11.5px] leading-snug text-white/55 drop-shadow">
-          Mac-and-chOS — a macOS-style desktop that runs in your
-          browser, not a real Mac, so native Mac apps can't run here.
-          Everything you make is saved.
+        <p className="mt-2 max-w-md px-8 text-center text-[11px] leading-snug text-white/48 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
+          Mac-and-chOS runs in your browser — not a real Mac, so native
+          Mac apps can't run here. Everything you make is saved.
         </p>
-        <div className="mt-10 flex gap-10 text-[12px]">
+        <div className="mt-12 flex gap-11 text-[12px] font-medium">
           {(
             [
               ["sleep", "Sleep"],
@@ -1303,10 +1583,10 @@ function LoginScreen({
               key={action}
               type="button"
               onClick={() => onPower(action)}
-              className="flex flex-col items-center gap-1.5 text-white/85 transition hover:text-white"
+              className="group flex flex-col items-center gap-1.5 text-white/88 [text-shadow:0_1px_6px_rgba(0,0,0,0.55)] transition hover:text-white"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/20 backdrop-blur-md">
-                {action === "sleep" ? <Moon size={16} /> : <Power size={16} />}
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/22 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl transition group-hover:bg-white/35">
+                {action === "sleep" ? <Moon size={17} /> : <Power size={17} />}
               </span>
               {label}
             </button>
@@ -1343,10 +1623,18 @@ function DesktopIcon({
       onDoubleClick={onOpen}
       className="flex w-24 flex-col items-center gap-1 rounded-lg p-1.5"
     >
-      <span className={selected ? "rounded-lg ring-2 ring-white/70" : ""}>{children}</span>
       <span
-        className={`max-w-full break-words rounded px-1 text-center text-[12px] font-medium leading-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)] ${
-          selected ? "bg-[var(--accent)]" : ""
+        className={
+          selected
+            ? "rounded-[7px] bg-white/25 p-1 ring-1 ring-white/50 backdrop-blur-sm"
+            : "p-1"
+        }
+      >
+        {children}
+      </span>
+      <span
+        className={`max-w-full break-words rounded-[5px] px-1.5 py-px text-center text-[12px] font-medium leading-tight text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85),0_0_6px_rgba(0,0,0,0.45)] ${
+          selected ? "bg-[var(--accent)] [text-shadow:none]" : ""
         }`}
       >
         {label}
@@ -1433,13 +1721,19 @@ function MacWindow({
         e.stopPropagation();
         fn();
       }}
-      className="group/dot flex h-5 w-5 items-center justify-center"
+      className="flex h-5 w-5 items-center justify-center"
     >
       <span
-        className="flex h-3 w-3 items-center justify-center rounded-full text-[8px] font-bold text-black/60 shadow-inner"
-        style={{ background: active ? color : "#9a9aa2" }}
+        className="flex h-3 w-3 items-center justify-center rounded-full text-black/55 shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.35)] transition-[filter] hover:brightness-95 active:brightness-85"
+        style={{
+          background: active
+            ? `linear-gradient(180deg, ${color} 0%, ${color} 100%)`
+            : "linear-gradient(180deg,#b8b8bf,#a3a3ab)",
+        }}
       >
-        <span className="opacity-0 group-hover/dot:opacity-100">{glyph}</span>
+        <span className="opacity-0 transition-opacity group-hover/lights:opacity-100">
+          {glyph}
+        </span>
       </span>
     </button>
   );
@@ -1447,30 +1741,33 @@ function MacWindow({
   return (
     <section
       aria-label={win.title}
-      className={`mac-window absolute flex flex-col overflow-hidden rounded-[11px] bg-[var(--win-bg)] shadow-[0_24px_70px_rgba(0,0,0,0.5),inset_0_0_0_0.5px_rgba(255,255,255,0.16)] ${
+      data-active={active ? "true" : "false"}
+      className={`mac-window absolute flex flex-col overflow-hidden rounded-[12px] bg-[var(--win-bg)] ${
         win.minimized ? "minimized" : ""
-      } ${active ? "" : "saturate-[0.85]"}`}
+      }`}
       style={{ left: win.x, top: win.y, width: win.w, height: win.h, zIndex: win.z }}
       onPointerDown={onFocus}
     >
       <header
-        className="flex h-[38px] shrink-0 touch-none items-center gap-1 bg-[var(--sidebar-bg)] px-2.5"
+        className={`mac-toolbar flex h-[40px] shrink-0 touch-none items-center gap-1 px-3 ${
+          active ? "" : "opacity-75"
+        }`}
         onPointerDown={startDrag}
         onDoubleClick={onZoom}
       >
-        <div className="flex items-center">
-          {traffic("Close window", "#ff5f57", <X size={8} strokeWidth={3.5} />, onClose)}
-          {traffic("Minimize window", "#febc2e", <Minus size={8} strokeWidth={3.5} />, onMinimize)}
-          {traffic("Zoom window", "#28c840", <Plus size={8} strokeWidth={3.5} />, onZoom)}
+        <div className="group/lights -ml-1 flex items-center gap-0">
+          {traffic("Close window", "#ff5f57", <X size={8} strokeWidth={3.2} />, onClose)}
+          {traffic("Minimize window", "#febc2e", <Minus size={8} strokeWidth={3.2} />, onMinimize)}
+          {traffic("Zoom window", "#28c840", <Plus size={8} strokeWidth={3.2} />, onZoom)}
         </div>
         <span
-          className={`pointer-events-none flex-1 truncate text-center text-[13px] font-semibold ${
+          className={`pointer-events-none flex-1 truncate text-center text-[13px] font-semibold tracking-[-0.01em] ${
             active ? "text-[var(--win-text)]" : "text-[var(--win-dim)]"
           }`}
         >
           {win.title}
         </span>
-        <span className="w-[60px]" />
+        <span className="w-[56px]" />
       </header>
       <div className="min-h-0 flex-1">{children}</div>
       {!win.maximized && (
@@ -1511,6 +1808,54 @@ function AppContent({ os, win, close }: { os: OS; win: WinState; close: () => vo
       return <ClockApp />;
     case "settings":
       return <SettingsApp {...props} />;
+    case "mail":
+      return <MailApp {...props} />;
+    case "messages":
+      return <MessagesApp {...props} />;
+    case "contacts":
+      return <ContactsApp {...props} />;
+    case "reminders":
+      return <RemindersApp {...props} />;
+    case "maps":
+      return <MapsApp {...props} />;
+    case "weather":
+      return <WeatherApp {...props} />;
+    case "news":
+      return <NewsApp {...props} />;
+    case "stocks":
+      return <StocksApp {...props} />;
+    case "podcasts":
+      return <PodcastsApp {...props} />;
+    case "tv":
+      return <TvApp {...props} />;
+    case "books":
+      return <BooksApp {...props} />;
+    case "appstore":
+      return <AppStoreApp {...props} />;
+    case "facetime":
+      return <FaceTimeApp {...props} />;
+    case "photobooth":
+      return <PhotoBoothApp {...props} />;
+    case "preview":
+      return <PreviewApp {...props} />;
+    case "quicktime":
+      return <QuickTimeApp {...props} />;
+    case "voicememos":
+      return <VoiceMemosApp {...props} />;
+    case "freeform":
+      return <FreeformApp {...props} />;
+    case "chess":
+      return <ChessApp {...props} />;
+    case "activitymonitor":
+      return <ActivityMonitorApp {...props} />;
+    case "diskutility":
+      return <DiskUtilityApp {...props} />;
+    case "timemachine":
+      return <TimeMachineApp {...props} />;
+    case "findmy":
+      return <FindMyApp {...props} />;
+    case "mirrored":
+      return <MirroredAppWindow {...props} />;
     default:
       return null;
   }
@@ -1537,7 +1882,7 @@ function buildMenuItems(
     zoomWin: (id: number) => void;
     openApp: (app: AppId, opts?: { path?: string; pane?: string; forceNew?: boolean }) => void;
     powerAction: (a: "sleep" | "restart" | "shutdown" | "lock" | "logout") => void;
-    setOverlay: (o: "spotlight" | "launchpad" | "control" | "notifications" | null) => void;
+    setOverlay: (o: "spotlight" | "launchpad" | "control" | "notifications" | "mission" | "siri" | null) => void;
     notify: (t: string, b: string) => void;
     isFullscreen: boolean;
     toggleFullscreen: () => void;
@@ -1554,7 +1899,7 @@ function buildMenuItems(
         { label: "About Mac-and-chOS", action: () => ctx.openApp("settings", { pane: "general" }) },
         { separator: true, label: "" },
         { label: "System Settings…", action: () => ctx.openApp("settings") },
-        { label: "App Store…", action: () => ctx.openApp("launchpad") },
+        { label: "App Store…", action: () => ctx.openApp("appstore") },
         { separator: true, label: "" },
         { label: "Force Quit…", shortcut: "⌥⌘⎋", action: () => ctx.openForceQuit() },
         { separator: true, label: "" },
@@ -1596,7 +1941,9 @@ function buildMenuItems(
       ];
     case "View":
       return [
+        { label: "Mission Control", shortcut: "F3", action: () => ctx.setOverlay("mission") },
         { label: "Launchpad", action: () => ctx.setOverlay("launchpad") },
+        { label: "Siri", action: () => ctx.setOverlay("siri") },
         { label: "Spotlight Search", shortcut: "⌘Space", action: () => ctx.setOverlay("spotlight") },
         { label: "Control Center", action: () => ctx.setOverlay("control") },
         { label: "Notification Center", action: () => ctx.setOverlay("notifications") },
@@ -1641,6 +1988,7 @@ function MenuBar({
   isFullscreen,
   onToggleFullscreen,
   onSpotlight,
+  onSiri,
   onControl,
   onNotifications,
   menuItems,
@@ -1659,6 +2007,7 @@ function MenuBar({
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onSpotlight: () => void;
+  onSiri: () => void;
   onControl: () => void;
   onNotifications: () => void;
   menuItems: (name: string) => MenuEntry[];
@@ -1676,14 +2025,22 @@ function MenuBar({
         onMouseEnter={() => {
           if (openMenu && openMenu !== name) setOpenMenu(name);
         }}
-        className={`flex h-7 items-center rounded px-2.5 text-[13.5px] ${bold ? "font-bold" : ""} ${
-          openMenu === name ? "bg-white/25" : "hover:bg-white/15"
+        className={`flex h-[26px] items-center rounded-[5px] px-2.5 text-[13px] leading-none ${
+          bold ? "font-semibold" : "font-normal"
+        } ${
+          openMenu === name
+            ? dark
+              ? "bg-white/28"
+              : "bg-black/14"
+            : dark
+              ? "hover:bg-white/14"
+              : "hover:bg-black/8"
         }`}
       >
         {label}
       </button>
       {openMenu === name && (
-        <div className="mac-menu absolute left-0 top-[30px] z-[220] w-60 py-1 text-[13px]">
+        <div className="mac-menu absolute left-0 top-[31px] z-[220] w-[264px] p-[5px] text-[13px]">
           {menuItems(name).map((item, i) =>
             item.separator ? (
               <div key={i} className="my-1 h-px bg-black/10 dark:bg-white/15" />
@@ -1707,26 +2064,26 @@ function MenuBar({
 
   return (
     <div
-      className={`absolute inset-x-0 top-0 z-[150] flex h-[30px] items-center gap-0.5 px-2 pt-safe ${text} ${
-        dark ? "bg-black/30" : "bg-white/35"
-      } backdrop-blur-2xl backdrop-saturate-150`}
-      style={{ height: "calc(30px + env(safe-area-inset-top, 0px))" }}
+      className={`mac-menubar absolute inset-x-0 top-0 z-[150] flex items-center gap-px px-2.5 pt-safe ${text} ${
+        dark ? "mac-menubar-dark" : "mac-menubar-light"
+      }`}
+      style={{ height: "calc(29px + env(safe-area-inset-top, 0px))" }}
     >
-      {barBtn("apple", <AppleLogo size={17} />)}
+      {barBtn("apple", <AppleLogo size={16} />)}
       {barBtn("app", appMeta(activeApp).name, true)}
       <div className="hidden sm:contents">
         {MENU_NAMES.map((m) => barBtn(m, m))}
       </div>
       <span className="flex-1" />
       {battery && (
-        <span className="hidden items-center gap-1 px-1.5 text-[12.5px] md:flex" title="Battery">
+        <span className="hidden items-center gap-1 px-1.5 text-[12.5px] tabular-nums md:flex" title="Battery">
           {showBattery && `${battery.level}%`}
-          {battery.charging ? <BatteryCharging size={19} /> : <BatteryFull size={19} />}
+          {battery.charging ? <BatteryCharging size={21} strokeWidth={1.6} /> : <BatteryFull size={21} strokeWidth={1.6} />}
         </span>
       )}
       {showWifi && (
         <span className="flex items-center px-1.5" title={wifiOn ? "Wi-Fi on" : "Wi-Fi off"}>
-          {wifiOn ? <Wifi size={16} /> : <WifiOff size={16} />}
+          {wifiOn ? <Wifi size={16} strokeWidth={2.1} /> : <WifiOff size={16} strokeWidth={2.1} />}
         </span>
       )}
       <button
@@ -1737,7 +2094,7 @@ function MenuBar({
           e.stopPropagation();
           onToggleFullscreen();
         }}
-        className="flex h-7 items-center rounded px-2 hover:bg-white/15"
+        className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
       >
         {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
       </button>
@@ -1748,9 +2105,9 @@ function MenuBar({
           e.stopPropagation();
           onControl();
         }}
-        className="flex h-7 items-center rounded px-2 hover:bg-white/15"
+        className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
       >
-        <SlidersHorizontal size={15} />
+        <SlidersHorizontal size={15} strokeWidth={2.1} />
       </button>
       {showSpotlight && (
         <button
@@ -1760,11 +2117,30 @@ function MenuBar({
             e.stopPropagation();
             onSpotlight();
           }}
-          className="flex h-7 items-center rounded px-2 hover:bg-white/15"
+          className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
         >
-          <Search size={15} />
+          <Search size={15} strokeWidth={2.3} />
         </button>
       )}
+      <button
+        type="button"
+        aria-label="Siri"
+        title="Siri"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSiri();
+        }}
+        className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+      >
+        <span
+          aria-hidden
+          className="block h-[17px] w-[17px] rounded-full shadow-[inset_0_1px_2px_rgba(255,255,255,0.7)]"
+          style={{
+            background:
+              "conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
+          }}
+        />
+      </button>
       <button
         type="button"
         aria-label="Date, time, and notifications"
@@ -1772,7 +2148,7 @@ function MenuBar({
           e.stopPropagation();
           onNotifications();
         }}
-        className="flex h-7 items-center whitespace-nowrap rounded px-2 text-[13px] hover:bg-white/15"
+        className={`flex h-[26px] items-center whitespace-nowrap rounded-[5px] px-2 text-[13px] tabular-nums ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
       >
         <span className="mr-1.5 hidden md:inline">
           {now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
@@ -1793,6 +2169,7 @@ function MenuBar({
 
 function DockIcon({
   app,
+  mirrored,
   baseSize,
   scale,
   running,
@@ -1802,6 +2179,7 @@ function DockIcon({
   onClick,
 }: {
   app: AppId;
+  mirrored?: MirroredApp;
   baseSize: number;
   scale: number;
   running: boolean;
@@ -1811,36 +2189,47 @@ function DockIcon({
   onClick: () => void;
 }) {
   const [tip, setTip] = useState(false);
+  const [bouncing, setBouncing] = useState(false);
   const size = Math.round(baseSize * scale);
   return (
     <div className={`relative flex items-center ${vertical ? "flex-row" : "flex-col"}`}>
       {tip && (
         <span
-          className={`mac-menu pointer-events-none absolute z-10 whitespace-nowrap px-2.5 py-1 text-[12.5px] font-medium ${
-            vertical ? "left-full ml-3" : "-top-9"
+          className={`mac-menu pointer-events-none absolute z-10 whitespace-nowrap !rounded-lg px-3 py-[5px] text-[13px] font-medium ${
+            vertical ? "left-full ml-3.5" : "-top-11"
           }`}
         >
-          {appMeta(app).name}
+          {mirrored ? mirrored.name : appMeta(app).name}
           {app === "trash" && full ? " (full)" : ""}
         </span>
       )}
       <button
         type="button"
-        aria-label={appMeta(app).name}
-        onClick={onClick}
+        aria-label={mirrored ? mirrored.name : appMeta(app).name}
+        onClick={() => {
+          if (!running) {
+            setBouncing(true);
+            setTimeout(() => setBouncing(false), 1300);
+          }
+          onClick();
+        }}
         onMouseEnter={() => {
           onHover();
           setTip(true);
         }}
         onMouseLeave={() => setTip(false)}
-        className="transition-[width,height] duration-100 ease-out active:brightness-75"
+        className={`origin-bottom transition-[width,height] duration-150 ease-[cubic-bezier(0.25,0.9,0.3,1)] active:brightness-[0.72] ${
+          bouncing ? "mac-dock-bounce" : ""
+        }`}
         style={{ width: size, height: size }}
       >
-        <AppIcon app={app} size={size} />
+        {mirrored ? <MirroredIcon app={mirrored} size={size} /> : <AppIcon app={app} size={size} />}
       </button>
       <span
         aria-hidden
-        className={`${vertical ? "ml-0.5" : "mt-0.5"} h-1 w-1 rounded-full ${running ? "bg-white/90 shadow" : "bg-transparent"}`}
+        className={`${vertical ? "ml-1" : "mt-[3px]"} h-[4px] w-[4px] shrink-0 rounded-full transition-opacity ${
+          running ? "bg-current opacity-80" : "opacity-0"
+        }`}
       />
     </div>
   );
@@ -1862,8 +2251,8 @@ function Spotlight({
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const q = query.trim().toLowerCase();
-  const appResults = APPS.filter(
-    (a) => a.id !== "launchpad" && (!q || a.name.toLowerCase().includes(q)),
+  const appResults = INSTALLED_APPS.filter(
+    (a) => !q || a.name.toLowerCase().includes(q),
   ).slice(0, q ? 5 : 8);
   const fileResults = q
     ? os.files
@@ -1876,7 +2265,10 @@ function Spotlight({
         )
         .slice(0, 7)
     : [];
-  const total = appResults.length + fileResults.length;
+  const mirroredResults = q
+    ? os.mirroredApps.filter((a) => a.name.toLowerCase().includes(q)).slice(0, 5)
+    : [];
+  const total = appResults.length + mirroredResults.length + fileResults.length;
 
   const pick = (i: number) => {
     const app = appResults[i];
@@ -1885,7 +2277,13 @@ function Spotlight({
       onClose();
       return;
     }
-    const file = fileResults[i - appResults.length];
+    const mirrored = mirroredResults[i - appResults.length];
+    if (mirrored) {
+      os.openMirroredApp(mirrored);
+      onClose();
+      return;
+    }
+    const file = fileResults[i - appResults.length - mirroredResults.length];
     if (file) {
       openFile(file.path);
       onClose();
@@ -1894,18 +2292,18 @@ function Spotlight({
 
   let row = -1;
   const rowClass = (i: number) =>
-    `flex w-full items-center gap-3 px-4 py-2 text-left ${
+    `flex w-full items-center gap-3 rounded-[9px] px-3 py-[7px] text-left text-[14px] ${
       i === index ? "bg-[var(--accent)] text-white" : ""
     }`;
 
   return (
     <div className="absolute inset-0 z-[180]" onClick={onClose}>
       <div
-        className="mac-menu mx-auto mt-[16vh] w-[min(620px,92vw)] overflow-hidden !rounded-2xl"
+        className="mac-menu mac-spotlight mx-auto mt-[15vh] w-[min(640px,92vw)] overflow-hidden !rounded-[18px] shadow-[0_36px_90px_rgba(0,0,0,0.5)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 px-4 py-3">
-          <Search size={24} className="shrink-0 opacity-50" />
+        <div className="flex items-center gap-3 px-5 py-3.5">
+          <Search size={25} strokeWidth={2.2} className="shrink-0 opacity-55" />
           <input
             aria-label="Spotlight search"
             autoFocus
@@ -1926,11 +2324,11 @@ function Spotlight({
               }
             }}
             placeholder="Spotlight Search"
-            className="w-full bg-transparent text-[22px] font-light outline-none placeholder:opacity-40"
+            className="w-full bg-transparent text-[24px] font-light tracking-[-0.01em] outline-none placeholder:opacity-45"
           />
         </div>
         {(q || appResults.length > 0) && (
-          <div className="max-h-[46vh] overflow-y-auto border-t border-black/10 py-1.5 dark:border-white/10">
+          <div className="max-h-[46vh] overflow-y-auto border-t border-black/10 px-2 py-2 dark:border-white/10">
             {total === 0 && <p className="px-4 py-3 opacity-60">No Results</p>}
             {appResults.map((a) => {
               row++;
@@ -1940,6 +2338,17 @@ function Spotlight({
                   <AppIcon app={a.id} size={30} />
                   <span className="flex-1">{a.name}</span>
                   <span className="text-[11px] opacity-60">Application</span>
+                </button>
+              );
+            })}
+            {mirroredResults.map((a) => {
+              row++;
+              const i = row;
+              return (
+                <button key={a.id} type="button" onClick={() => pick(i)} onMouseEnter={() => setIndex(i)} className={rowClass(i)}>
+                  <MirroredIcon app={a} size={30} />
+                  <span className="flex-1">{a.name}</span>
+                  <span className="text-[11px] opacity-60">From your Mac</span>
                 </button>
               );
             })}
@@ -1969,31 +2378,56 @@ function Spotlight({
 function Launchpad({
   onClose,
   openApp,
+  runningApps,
+  os,
 }: {
   onClose: () => void;
   openApp: (app: AppId) => void;
+  runningApps: Set<AppId>;
+  os: OS;
 }) {
   const [query, setQuery] = useState("");
-  const apps = APPS.filter(
-    (a) => a.id !== "launchpad" && a.name.toLowerCase().includes(query.toLowerCase()),
+  // The apps screen reflects the apps actually installed on this
+  // device, straight from the registry — nothing shown that does not
+  // exist here, nothing installed that is missing.
+  const apps = INSTALLED_APPS.filter((a) =>
+    a.name.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const mirrored = os.mirroredApps.filter((a) =>
+    a.name.toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
     <div
-      className="mac-launchpad absolute inset-0 z-[170] overflow-y-auto bg-black/35 backdrop-blur-3xl"
+      className="mac-launchpad absolute inset-0 z-[170] overflow-y-auto bg-black/30 backdrop-blur-[44px] backdrop-saturate-150"
       onClick={onClose}
+      role="dialog"
+      aria-label={`Launchpad, ${INSTALLED_APPS.length + os.mirroredApps.length} applications installed`}
     >
+      <button
+        type="button"
+        aria-label="Close Launchpad"
+        title="Close Launchpad"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="absolute right-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-white/22 text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)] backdrop-blur-xl transition hover:bg-white/35 active:scale-95"
+      >
+        <X size={20} strokeWidth={2.4} />
+      </button>
       <div className="mx-auto max-w-4xl px-6 pb-28 pt-16" onClick={(e) => e.stopPropagation()}>
-        <div className="mx-auto mb-10 flex w-64 items-center gap-2 rounded-lg bg-white/20 px-3 py-1.5 text-white">
-          <Search size={15} className="opacity-70" />
+        <div className="mx-auto mb-6 flex w-[248px] items-center gap-1.5 rounded-[9px] bg-white/22 px-2.5 py-[5px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl">
+          <Search size={14} strokeWidth={2.4} className="opacity-75" />
           <input
             aria-label="Search applications"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search"
-            className="w-full bg-transparent text-center outline-none placeholder-white/70"
+            className="w-full bg-transparent text-[13px] outline-none placeholder-white/75"
           />
         </div>
-        <div className="grid grid-cols-4 gap-x-4 gap-y-9 sm:grid-cols-5 md:grid-cols-6">
+        <MirroredAppsControls os={os} dark />
+        <div className="grid grid-cols-4 gap-x-6 gap-y-10 sm:grid-cols-5 md:grid-cols-6">
           {apps.map((a) => (
             <button
               key={a.id}
@@ -2002,15 +2436,103 @@ function Launchpad({
                 openApp(a.id);
                 onClose();
               }}
-              className="flex flex-col items-center gap-2 text-white transition hover:scale-105"
+              className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
             >
-              <AppIcon app={a.id} size={72} />
-              <span className="text-[13px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">{a.name}</span>
+              <AppIcon app={a.id} size={76} />
+              <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{a.name}</span>
+              <span
+                aria-hidden
+                className={`-mt-1.5 h-[5px] w-[5px] rounded-full ${runningApps.has(a.id) ? "bg-white shadow-[0_1px_3px_rgba(0,0,0,0.8)]" : "bg-transparent"}`}
+              />
+            </button>
+          ))}
+          {mirrored.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              onClick={() => {
+                os.openMirroredApp(a);
+                onClose();
+              }}
+              className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
+            >
+              <MirroredIcon app={a} size={76} />
+              <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{a.name}</span>
+              <span className="-mt-2 text-[10.5px] text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">From your Mac</span>
             </button>
           ))}
         </div>
-        {apps.length === 0 && <p className="text-center text-white/80">No applications found</p>}
+        {apps.length === 0 && mirrored.length === 0 && (
+          <p className="text-center text-white/80">No applications found</p>
+        )}
       </div>
+    </div>
+  );
+}
+
+// ---------------- Mirrored app window ----------------
+
+function MirroredAppWindow({ os, win, close }: AppProps) {
+  const app = os.mirroredApps.find((a) => a.id === win.payloadPath);
+  const [launchState, setLaunchState] = useState<"idle" | "working" | "done" | "failed">("idle");
+  if (!app) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-[13px] text-[var(--win-text)]">
+        <p className="text-[16px] font-semibold">This mirrored app was removed</p>
+        <p className="text-[var(--win-dim)]">Add it again from Launchpad or Finder Applications.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 overflow-y-auto p-8 text-center text-[13px] text-[var(--win-text)]">
+      <MirroredIcon app={app} size={96} />
+      <h2 className="text-[22px] font-bold leading-tight">{app.name}</h2>
+      <p className="max-w-md leading-relaxed text-[var(--win-dim)]">
+        {app.name} is mirrored from your real Mac
+        {app.path ? ` (${app.path})` : ""}. Native Mac apps can't run inside
+        this browser desktop, so Mac-and-chOS keeps it here in Launchpad,
+        Applications, Spotlight, and the Dock to match your Mac.
+      </p>
+      {os.localMacApps ? (
+        <button
+          type="button"
+          className="mac-btn mac-btn-primary px-4 py-[6px] font-semibold"
+          disabled={launchState === "working"}
+          onClick={async () => {
+            setLaunchState("working");
+            setLaunchState((await os.launchMirroredApp(app)) ? "done" : "failed");
+          }}
+        >
+          {launchState === "working"
+            ? `Opening ${app.name}…`
+            : launchState === "done"
+              ? `${app.name} opened on your Mac`
+              : `Open ${app.name} on my Mac`}
+        </button>
+      ) : (
+        <p className="max-w-md leading-relaxed text-[var(--win-dim)]">
+          To actually use {app.name}, open it on your Mac — or run the
+          standalone Mac-and-chOS on your Mac, where mirrored apps can launch
+          the real app and sync automatically.
+        </p>
+      )}
+      {launchState === "failed" && (
+        <p role="status" className="text-[#ff453a]">
+          The local Mac-and-chOS server couldn't open {app.name}. Open it from
+          your Mac's Dock or Applications folder.
+        </p>
+      )}
+      <button
+        type="button"
+        className="mac-btn px-3.5 py-[5px] font-medium text-[#ff453a]"
+        onClick={() => {
+          os.removeMirroredApp(app.id);
+          os.notify("Applications", `Removed ${app.name} from Mac-and-chOS.`);
+          close();
+        }}
+      >
+        Remove from Mac-and-chOS
+      </button>
     </div>
   );
 }
@@ -2041,11 +2563,11 @@ function ControlCenter({
         type="button"
         aria-label={`${label} ${on ? "on" : "off"}`}
         onClick={() => toggle(key, dflt)}
-        className="flex items-center gap-2.5 rounded-2xl bg-black/5 p-3 text-left dark:bg-white/10"
+        className="flex items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
       >
         <span
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${
-            on ? "bg-[var(--accent)]" : "bg-[#8e8e93]"
+          className={`flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] ${
+            on ? "bg-[#0a84ff]" : "bg-[#8e8e93]"
           }`}
         >
           {icon}
@@ -2060,19 +2582,19 @@ function ControlCenter({
 
   return (
     <div
-      className="mac-menu absolute right-2 top-[38px] z-[190] w-[min(330px,92vw)] !rounded-3xl p-3"
+      className="mac-menu absolute right-2.5 top-[37px] z-[190] w-[min(332px,92vw)] !rounded-[26px] p-3"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="grid grid-cols-2 gap-2.5">
         {tile("wifi", "Wi-Fi", <Wifi size={17} />, os.settings["wifiNetwork"] ?? "HomeNetwork")}
         {tile("bluetooth", "Bluetooth", <Bluetooth size={17} />, "On")}
-        {tile("airdrop", "AirDrop", <span className="text-sm">◎</span>, "Contacts Only", "off")}
+        {tile("airdrop", "AirDrop", <Radio size={17} />, "Contacts Only", "off")}
         {tile("focus", "Focus", <Moon size={17} />, "Do Not Disturb", "off")}
       </div>
       <button
         type="button"
         onClick={() => os.setSetting("appearance", dark ? "light" : "dark")}
-        className="mt-2.5 flex w-full items-center gap-2.5 rounded-2xl bg-black/5 p-3 text-left dark:bg-white/10"
+        className="mt-2.5 flex w-full items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
       >
         <span className={`flex h-9 w-9 items-center justify-center rounded-full text-white ${dark ? "bg-[#5e5ce6]" : "bg-[#8e8e93]"}`}>
           <Moon size={17} />
@@ -2087,7 +2609,7 @@ function ControlCenter({
         aria-label="Full Screen"
         aria-pressed={isFullscreen}
         onClick={onToggleFullscreen}
-        className="mt-2.5 flex w-full items-center gap-2.5 rounded-2xl bg-black/5 p-3 text-left dark:bg-white/10"
+        className="mt-2.5 flex w-full items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
       >
         <span className={`flex h-9 w-9 items-center justify-center rounded-full text-white ${isFullscreen ? "bg-[var(--accent)]" : "bg-[#8e8e93]"}`}>
           {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
@@ -2097,8 +2619,8 @@ function ControlCenter({
           <span className="block text-[11px] opacity-60">{isFullscreen ? "On — tap to exit" : "Off — tap to enter"}</span>
         </span>
       </button>
-      <div className="mt-2.5 rounded-2xl bg-black/5 p-3 dark:bg-white/10">
-        <p className="mb-1.5 text-[13px] font-semibold">Display Brightness</p>
+      <div className="mt-2.5 rounded-[18px] bg-black/6 px-3.5 pb-3 pt-2.5 dark:bg-white/10">
+        <p className="mb-1 text-[13px] font-semibold">Display</p>
         <input
           aria-label="Display brightness"
           type="range"
@@ -2106,11 +2628,12 @@ function ControlCenter({
           max={100}
           value={Number(os.settings["brightness"] ?? 100)}
           onChange={(e) => os.setSetting("brightness", e.target.value)}
-          className="w-full accent-white"
+          className="mac-slider w-full"
+          style={{ "--fill": `${((Number(os.settings["brightness"] ?? 100) - 25) / 75) * 100}%` } as CSSProperties}
         />
       </div>
-      <div className="mt-2.5 rounded-2xl bg-black/5 p-3 dark:bg-white/10">
-        <p className="mb-1.5 text-[13px] font-semibold">Sound</p>
+      <div className="mt-2.5 rounded-[18px] bg-black/6 px-3.5 pb-3 pt-2.5 dark:bg-white/10">
+        <p className="mb-1 text-[13px] font-semibold">Sound</p>
         <input
           aria-label="Sound volume"
           type="range"
@@ -2118,7 +2641,8 @@ function ControlCenter({
           max={100}
           value={Number(os.settings["volume"] ?? 70)}
           onChange={(e) => os.setSetting("volume", e.target.value)}
-          className="w-full accent-white"
+          className="mac-slider w-full"
+          style={{ "--fill": `${Number(os.settings["volume"] ?? 70)}%` } as CSSProperties}
         />
       </div>
       <button type="button" onClick={onClose} className="mt-2 w-full py-1 text-center text-[12px] opacity-60 hover:opacity-100">
@@ -2147,7 +2671,7 @@ function NotificationCenter({
   const upcoming = events.filter((e) => e.date >= todayStr).slice(0, 4);
   return (
     <div
-      className="mac-menu absolute right-2 top-[38px] z-[190] max-h-[calc(100vh-120px)] w-[min(350px,92vw)] overflow-y-auto !rounded-3xl p-4"
+      className="mac-menu absolute right-2.5 top-[37px] z-[190] max-h-[calc(100vh-120px)] w-[min(354px,92vw)] overflow-y-auto !rounded-[26px] p-4"
       onClick={(e) => e.stopPropagation()}
     >
       <p className="text-[13px] font-medium opacity-70">
@@ -2157,7 +2681,7 @@ function NotificationCenter({
         {now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M/i, "")}
       </p>
 
-      <div className="mb-3 rounded-2xl bg-black/5 p-3 dark:bg-white/10">
+      <div className="mb-3 rounded-[20px] bg-black/6 p-3.5 dark:bg-white/10">
         <p className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-[#ff453a]">Calendar</p>
         {upcoming.length === 0 ? (
           <p className="opacity-70">No upcoming events</p>
@@ -2189,7 +2713,7 @@ function NotificationCenter({
         <p className="py-2 opacity-60">No notifications</p>
       ) : (
         log.map((t) => (
-          <div key={t.id} className="mb-2 rounded-2xl bg-black/5 p-3 dark:bg-white/10">
+          <div key={t.id} className="mb-2 rounded-[20px] bg-black/6 p-3.5 dark:bg-white/10">
             <p className="flex justify-between text-[13px] font-semibold">
               {t.title}
               <span className="font-normal opacity-50">
@@ -2274,7 +2798,7 @@ function ForceQuitDialog({
             role="listbox"
             aria-label="Running applications"
             tabIndex={0}
-            className="max-h-64 overflow-y-auto rounded-lg bg-black/5 p-1 outline-none focus:ring-2 focus:ring-[var(--accent)] dark:bg-white/5"
+            className="max-h-64 overflow-y-auto rounded-[9px] bg-black/6 p-1 shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.08)] outline-none focus:ring-[3px] focus:ring-[var(--accent)]/60 dark:bg-white/6"
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") {
                 e.preventDefault();
@@ -2326,14 +2850,14 @@ function ForceQuitDialog({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md bg-black/10 px-4 py-1.5 font-medium dark:bg-white/10"
+              className="mac-btn px-4 py-[5px] font-medium"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={act}
-              className="rounded-md bg-[var(--accent)] px-4 py-1.5 font-semibold text-white hover:brightness-110"
+              className="mac-btn mac-btn-primary px-4 py-[5px] font-semibold"
             >
               {isFinder ? "Relaunch" : "Force Quit"}
             </button>
@@ -2389,5 +2913,372 @@ function ScreenSaver({
         </span>
       </span>
     </button>
+  );
+}
+
+// ---------------- Mission Control ----------------
+
+function MissionControl({
+  windows,
+  wallpaper,
+  onClose,
+  onPick,
+  openApp,
+}: {
+  windows: WinState[];
+  wallpaper: string;
+  onClose: () => void;
+  onPick: (id: number) => void;
+  openApp: (app: AppId) => void;
+}) {
+  const visible = windows.filter((w) => !w.minimized);
+  return (
+    <div
+      className="mac-launchpad absolute inset-0 z-[175] overflow-y-auto bg-black/35 backdrop-blur-[40px] backdrop-saturate-150"
+      onClick={onClose}
+      role="dialog"
+      aria-label="Mission Control"
+    >
+      <div
+        className="mx-auto max-w-5xl px-6 pb-28 pt-14"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-10 flex justify-center">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Desktop 1"
+            className="group text-center"
+          >
+            <span
+              className="block h-[86px] w-[150px] rounded-[10px] shadow-2xl ring-2 ring-white/85 transition group-hover:scale-[1.03]"
+              style={{ background: wallpaper, backgroundSize: "cover" }}
+            />
+            <span className="mt-2 block text-[13px] font-medium text-white [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
+              Desktop
+            </span>
+          </button>
+        </div>
+        {visible.length === 0 ? (
+          <div className="text-center text-white">
+            <p className="text-[17px] font-semibold">No open windows</p>
+            <p className="mt-1 text-white/75">
+              Open an app and it will appear here. Press F3 or Control–↑ to
+              come back.
+            </p>
+            <button
+              type="button"
+              className="mt-4 rounded-full bg-white px-4 py-1.5 font-semibold text-black hover:bg-white/85"
+              onClick={() => openApp("launchpad")}
+            >
+              Open Launchpad
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-5 md:grid-cols-3">
+            {visible.map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => onPick(w.id)}
+                aria-label={`Switch to ${w.title}`}
+                className="group text-left"
+              >
+                <span className="flex aspect-[16/10] flex-col overflow-hidden rounded-[12px] bg-[var(--win-bg)] shadow-2xl ring-1 ring-white/25 transition group-hover:scale-[1.02] group-hover:ring-2 group-hover:ring-white/80">
+                  <span className="mac-toolbar flex items-center gap-1.5 px-3 py-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
+                    <span className="ml-2 min-w-0 flex-1 truncate text-center text-[12px] font-semibold text-[var(--win-text)]">
+                      {w.title}
+                    </span>
+                    <span className="w-10" />
+                  </span>
+                  <span className="flex flex-1 items-center justify-center">
+                    <AppIcon app={w.app} size={76} />
+                  </span>
+                </span>
+                <span className="mt-2 flex items-center justify-center gap-2 text-[13px] font-medium text-white [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
+                  <AppIcon app={w.app} size={18} />
+                  {appMeta(w.app).name}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Siri ----------------
+
+function SiriPanel({
+  os,
+  userName,
+  onClose,
+  openApp,
+}: {
+  os: OS;
+  userName: string;
+  onClose: () => void;
+  openApp: (app: AppId, opts?: { path?: string; pane?: string }) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [reply, setReply] = useState(
+    `Hi ${userName}. Ask me to open an app, check the weather, set a reminder, or search the web.`,
+  );
+  const [listening, setListening] = useState(false);
+
+  const answer = (text: string) => {
+    setReply(text);
+    try {
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 1.02;
+      window.speechSynthesis?.cancel();
+      window.speechSynthesis?.speak(utter);
+    } catch {
+      /* speech is optional */
+    }
+  };
+
+  const run = (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    const lower = q.toLowerCase();
+
+    const openMatch = lower.match(/^(?:open|launch|start)\s+(.+)$/);
+    if (openMatch) {
+      const name = openMatch[1]!.replace(/\s+app$/, "");
+      const app = APPS.find(
+        (a) =>
+          a.name.toLowerCase() === name ||
+          a.id === name.replace(/\s+/g, "") ||
+          a.name.toLowerCase().includes(name),
+      );
+      const mirrored = !app
+        ? os.mirroredApps.find(
+            (a) => a.name.toLowerCase() === name || a.name.toLowerCase().includes(name),
+          )
+        : undefined;
+      if (mirrored) {
+        answer(`Opening ${mirrored.name}, mirrored from your Mac.`);
+        setTimeout(() => {
+          os.openMirroredApp(mirrored);
+          onClose();
+        }, 450);
+        return;
+      }
+      if (app) {
+        answer(`Opening ${app.name}.`);
+        setTimeout(() => {
+          openApp(app.id);
+          onClose();
+        }, 450);
+        return;
+      }
+      answer(`I couldn't find an app called “${name}”.`);
+      return;
+    }
+    if (lower.includes("weather")) {
+      answer("Here's the weather for Fairbanks.");
+      setTimeout(() => {
+        openApp("weather");
+        onClose();
+      }, 450);
+      return;
+    }
+    if (lower.includes("what time") || lower === "time") {
+      answer(
+        `It's ${new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.`,
+      );
+      return;
+    }
+    if (lower.includes("what day") || lower.includes("date") || lower.includes("today")) {
+      answer(
+        `Today is ${new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}.`,
+      );
+      return;
+    }
+    const remind = lower.match(/remind me to\s+(.+)/);
+    if (remind) {
+      const title = remind[1]!.replace(/\.$/, "");
+      try {
+        const rawStore = os.settings["app.reminders.v1"];
+        const store = rawStore
+          ? (JSON.parse(rawStore) as { lists: unknown[]; items: unknown[] })
+          : {
+              lists: [{ id: "reminders", name: "Reminders", color: "#ff9f0a" }],
+              items: [],
+            };
+        store.items = [
+          ...(store.items as unknown[]),
+          {
+            id: `${Date.now()}`,
+            listId: "reminders",
+            title: title[0]!.toUpperCase() + title.slice(1),
+            notes: "Added by Siri",
+            due: new Date().toISOString().slice(0, 10),
+            flagged: false,
+            done: false,
+            created: new Date().toISOString(),
+          },
+        ];
+        os.setSetting("app.reminders.v1", JSON.stringify(store));
+        answer(`OK, I'll remind you to ${title}. It's in Reminders, due today.`);
+      } catch {
+        answer("I couldn't save that reminder.");
+      }
+      return;
+    }
+    if (lower.includes("dark mode")) {
+      os.setSetting("appearance", "dark");
+      answer("Dark Mode is on.");
+      return;
+    }
+    if (lower.includes("light mode")) {
+      os.setSetting("appearance", "light");
+      answer("Light Mode is on.");
+      return;
+    }
+    if (lower.includes("lock")) {
+      answer("Locking your Mac.");
+      setTimeout(() => os.lockScreen(), 500);
+      return;
+    }
+    if (lower.includes("music") || lower.includes("play")) {
+      answer("Opening Spotify.");
+      setTimeout(() => {
+        openApp("spotify");
+        onClose();
+      }, 450);
+      return;
+    }
+    if (lower.includes("joke")) {
+      answer(
+        "I would tell you a joke about UDP, but you might not get it — and I wouldn't know if you did.",
+      );
+      return;
+    }
+    if (lower.includes("who are you") || lower.includes("your name")) {
+      answer("I'm Siri, running inside Mac-and-chOS. I can open apps and get things done on this desktop.");
+      return;
+    }
+    if (lower.includes("help") || lower.includes("what can you do")) {
+      answer(
+        "Try: “Open Chess”, “What's the weather?”, “Remind me to call home”, “Turn on Dark Mode”, “Lock my Mac”, or ask me to search for anything.",
+      );
+      return;
+    }
+    const search = lower.match(/^(?:search(?: for)?|google|look up)\s+(.+)$/);
+    const term = search ? search[1]! : q;
+    answer(`Searching the web for “${term}”.`);
+    setTimeout(() => {
+      openApp("safari");
+      onClose();
+    }, 450);
+  };
+
+  const listen = () => {
+    const Recognition =
+      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+        .SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: unknown })
+        .webkitSpeechRecognition;
+    if (!Recognition) {
+      setReply("Voice input isn't available in this browser — type your request instead.");
+      return;
+    }
+    try {
+      const rec = new (Recognition as new () => {
+        lang: string;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onend: (() => void) | null;
+        onerror: (() => void) | null;
+        start: () => void;
+      })();
+      rec.lang = "en-US";
+      setListening(true);
+      rec.onresult = (e) => {
+        const transcript = e.results[0]?.[0]?.transcript ?? "";
+        setQuery(transcript);
+        run(transcript);
+      };
+      rec.onend = () => setListening(false);
+      rec.onerror = () => {
+        setListening(false);
+        setReply("I didn't catch that. Try typing instead.");
+      };
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 z-[185]" onClick={onClose} role="dialog" aria-label="Siri">
+      <div
+        className="mac-menu mac-spotlight absolute right-3 top-[37px] w-[min(380px,92vw)] !rounded-[24px] p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden
+            className={`block h-11 w-11 shrink-0 rounded-full shadow-lg ${listening ? "animate-pulse" : ""}`}
+            style={{
+              background:
+                "conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
+            }}
+          />
+          <p className="text-[17px] font-semibold">
+            {listening ? "Listening…" : "How can I help?"}
+          </p>
+        </div>
+        <p className="mt-3 leading-relaxed" role="status">
+          {reply}
+        </p>
+        <form
+          className="mt-4 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(query);
+            setQuery("");
+          }}
+        >
+          <input
+            aria-label="Ask Siri"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Ask Siri…"
+            className="mac-searchfield h-[34px] min-w-0 flex-1 px-3 placeholder:text-[var(--win-dim)]"
+          />
+          <button
+            type="button"
+            aria-label="Speak to Siri"
+            onClick={listen}
+            className={`flex h-[34px] w-[38px] shrink-0 items-center justify-center rounded-full text-white ${
+              listening ? "bg-[#ff3b30]" : "bg-[var(--accent)] hover:brightness-110"
+            }`}
+          >
+            <Mic size={16} />
+          </button>
+        </form>
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {["Open Chess", "What's the weather?", "Remind me to stretch", "Tell me a joke"].map(
+            (suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                className="mac-btn px-2.5 py-1 text-[12px] font-medium"
+                onClick={() => run(suggestion)}
+              >
+                {suggestion}
+              </button>
+            ),
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

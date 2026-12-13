@@ -149,7 +149,7 @@ install steps from bun.sh), starts it, and opens your browser. Press
 
 ## Mac-and-chOS
 
-<p align="center">A full macOS-style desktop in the browser — menu bar, Dock, Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem. Not a real Apple macOS virtual machine; native Mac apps can't run in it.</p>
+<p align="center">A full macOS-style desktop in the browser — the default Mac app set, Spotify with your real library in the Muse space, Launchpad, Force Quit, full-screen mode, and a persistent filesystem. Run standalone on your Mac and it auto-reflects your real Applications, can launch them, and can send through real Messages/Mail. Not a real Apple macOS virtual machine.</p>
 
 <p align="center">
   <a href="https://github.com/brianleviinalaska/Muse/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Download_app_for-macOS-black?style=for-the-badge&logo=apple&logoColor=white" alt="Download app for macOS" height="48"></a>
@@ -206,7 +206,7 @@ dependencies.)
 - `myst-game-guide/` — Myst Game Guide: walkthroughs for Myst Island and all four Ages.
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup: Ringworld Skate, a voxel arena mashup with classic Halo controls.
-- `Mac-and-chOS/` — Mac-and-chOS: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
+- `Mac-and-chOS/` — Mac-and-chOS: a macOS-style desktop in the browser with the default Mac app set, Spotify, Launchpad, Force Quit, full-screen mode, and a persistent filesystem; standalone on a Mac it auto-reflects your real Applications and bridges Messages/Mail (not a real Apple VM).
 
 ## Contributors
 

@@ -3,7 +3,7 @@
 // sound, notifications, lock screen…) — no dead toggles. The account
 // password is set/changed here and stored server-side as a salted hash.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Accessibility,
@@ -31,7 +31,10 @@ import {
   Wifi,
 } from "lucide-react";
 import { api } from "./api";
-import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, type AppProps } from "./os";
+import { actionFields } from "./shims";
+
+const FIELDS = actionFields();
+import { ACCOUNT_EMAIL, ACCENTS, AppleLogo, WALLPAPERS, fmtSize, type AppProps } from "./os";
 
 interface PaneDef {
   id: string;
@@ -73,12 +76,12 @@ export function SettingsApp({ os, win }: AppProps) {
   );
   const paneLabel =
     pane === "account"
-      ? "Apple Account"
+      ? "Mac-and-chOS Account"
       : (PANES.find((p) => p.id === pane)?.label ?? "General");
 
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--win-border)] bg-[var(--sidebar-bg)] max-sm:w-36">
+      <aside className="mac-sidebar flex w-[236px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-36">
         <div className="p-2.5 pb-1">
           <div className="relative">
             <Search
@@ -90,7 +93,7 @@ export function SettingsApp({ os, win }: AppProps) {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search"
-              className="h-8 w-full rounded-lg bg-black/10 pl-8 pr-2 outline-none focus:ring-2 focus:ring-[var(--accent)] dark:bg-white/10"
+              className="mac-searchfield h-[28px] w-full pl-8 pr-2 placeholder:text-[var(--win-dim)]"
             />
           </div>
         </div>
@@ -98,7 +101,7 @@ export function SettingsApp({ os, win }: AppProps) {
           <button
             type="button"
             onClick={() => setPane("account")}
-            className={`mb-2 flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left ${
+            className={`mb-2.5 flex w-full items-center gap-2.5 rounded-[9px] px-2 py-2 text-left ${
               pane === "account" ? "bg-[var(--accent)] text-white" : "hover:bg-black/5 dark:hover:bg-white/5"
             }`}
           >
@@ -107,8 +110,8 @@ export function SettingsApp({ os, win }: AppProps) {
             </span>
             <span className="min-w-0">
               <span className="block truncate font-semibold">{os.userName}</span>
-              <span className={`block text-[11px] ${pane === "account" ? "text-white/80" : "text-[var(--win-dim)]"}`}>
-                Apple Account
+              <span className={`block truncate text-[11px] ${pane === "account" ? "text-white/80" : "text-[var(--win-dim)]"}`}>
+                {ACCOUNT_EMAIL}
               </span>
             </span>
           </button>
@@ -118,7 +121,7 @@ export function SettingsApp({ os, win }: AppProps) {
               type="button"
               onClick={() => setPane(p.id)}
               aria-pressed={pane === p.id}
-              className={`mb-0.5 flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-left ${
+              className={`mb-px flex h-[30px] w-full items-center gap-2.5 rounded-[7px] px-2 text-left text-[13.5px] ${
                 pane === p.id
                   ? "bg-[var(--accent)] text-white"
                   : "hover:bg-black/5 dark:hover:bg-white/5"
@@ -139,10 +142,10 @@ export function SettingsApp({ os, win }: AppProps) {
         </div>
       </aside>
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <h2 className="sticky top-0 z-10 bg-[var(--win-bg)]/90 px-5 pb-2 pt-4 text-[17px] font-bold backdrop-blur">
+        <h2 className="sticky top-0 z-10 bg-[var(--win-bg)]/88 px-6 pb-2.5 pt-5 text-[20px] font-bold tracking-[-0.01em] backdrop-blur-xl">
           {paneLabel}
         </h2>
-        <div className="px-5 pb-6">
+        <div className="px-6 pb-8">
           <PaneBody pane={pane} os={os} goPane={setPane} />
         </div>
       </div>
@@ -156,11 +159,11 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <div className="mb-5">
       {title && (
-        <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--win-dim)]">
+        <h3 className="mb-1.5 px-1 text-[12px] font-semibold text-[var(--win-dim)]">
           {title}
         </h3>
       )}
-      <div className="overflow-hidden rounded-xl bg-black/5 dark:bg-white/5">
+      <div className="overflow-hidden rounded-[11px] bg-black/5 shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.05)] dark:bg-white/6">
         {children}
       </div>
     </div>
@@ -180,16 +183,16 @@ function Row({
 }) {
   const inner = (
     <>
-      <span className="w-[68px] shrink-0">
-        <span className="block font-medium">{label}</span>
-        {sub && <span className="block text-[12px] text-[var(--win-dim)]">{sub}</span>}
+      <span className="min-w-0 flex-1">
+        <span className="block font-normal">{label}</span>
+        {sub && <span className="block text-[12px] leading-snug text-[var(--win-dim)]">{sub}</span>}
       </span>
-      <span className="min-w-0 flex-1 text-right">{children}</span>
+      <span className="flex shrink-0 items-center justify-end gap-2">{children}</span>
       {onClick && <ChevronRight size={15} className="shrink-0 text-[var(--win-dim)]" />}
     </>
   );
   const cls =
-    "flex w-full items-center gap-2 border-b border-[var(--win-border)] px-3 py-2.5 text-left last:border-0";
+    "flex min-h-[42px] w-full items-center gap-3 border-b border-[var(--win-border)] px-3.5 py-2 text-left last:border-0";
   return onClick ? (
     <button type="button" onClick={onClick} className={`${cls} hover:bg-black/5 dark:hover:bg-white/5`}>
       {inner}
@@ -215,12 +218,12 @@ function Toggle({
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative h-[26px] w-[46px] shrink-0 rounded-full transition-colors ${
-        checked ? "bg-[#34c759]" : "bg-black/25 dark:bg-white/25"
+      className={`relative h-[27px] w-[47px] shrink-0 rounded-full shadow-[inset_0_1px_3px_rgba(0,0,0,0.18)] transition-colors duration-200 ${
+        checked ? "bg-[#34c759]" : "bg-black/22 dark:bg-white/24"
       }`}
     >
       <span
-        className="absolute top-[2px] h-[22px] w-[22px] rounded-full bg-white shadow transition-all"
+        className="absolute top-[2px] h-[23px] w-[23px] rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.28),inset_0_0_0_0.5px_rgba(0,0,0,0.05)] transition-all duration-200"
         style={{ left: checked ? 22 : 2 }}
       />
     </button>
@@ -242,7 +245,7 @@ function Segmented<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className="flex shrink-0 rounded-lg bg-black/10 p-0.5 dark:bg-white/10"
+      className="flex shrink-0 rounded-[8px] bg-black/9 p-[2px] dark:bg-white/11"
     >
       {options.map((o) => (
         <button
@@ -250,10 +253,10 @@ function Segmented<T extends string>({
           type="button"
           aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`rounded-md px-2.5 py-1 text-[12px] font-medium ${
+          className={`rounded-[6px] px-3 py-[3px] text-[12.5px] font-medium transition ${
             value === o.value
-              ? "bg-white text-black shadow dark:bg-[#48484a] dark:text-white"
-              : "text-[var(--win-dim)]"
+              ? "bg-white text-black shadow-[0_1px_4px_rgba(0,0,0,0.22),inset_0_0_0_0.5px_rgba(0,0,0,0.05)] dark:bg-[#5a5a60] dark:text-white"
+              : "text-[var(--win-dim)] hover:text-[var(--win-text)]"
           }`}
         >
           {o.label}
@@ -385,7 +388,8 @@ function PaneBody({
                 max={100}
                 value={Number(s["volume"] ?? 70)}
                 onChange={(e) => os.setSetting("volume", e.target.value)}
-                className="w-40 accent-[var(--accent)]"
+                className="mac-slider-thin w-40"
+                style={{ "--fill": `${Number(s["volume"] ?? 70)}%` } as CSSProperties}
               />
               <span className="w-9 text-right tabular-nums text-[var(--win-dim)]">
                 {s["volume"] ?? 70}%
@@ -531,7 +535,8 @@ function PaneBody({
                 max={72}
                 value={Number(s["dockSize"] ?? 52)}
                 onChange={(e) => os.setSetting("dockSize", e.target.value)}
-                className="w-44 accent-[var(--accent)]"
+                className="mac-slider-thin w-44"
+                style={{ "--fill": `${((Number(s["dockSize"] ?? 52) - 40) / 32) * 100}%` } as CSSProperties}
               />
             </Row>
             <Row label="Magnification">
@@ -568,7 +573,8 @@ function PaneBody({
                 max={100}
                 value={Number(s["brightness"] ?? 100)}
                 onChange={(e) => os.setSetting("brightness", e.target.value)}
-                className="w-44 accent-[var(--accent)]"
+                className="mac-slider-thin w-44"
+                style={{ "--fill": `${((Number(s["brightness"] ?? 100) - 25) / 75) * 100}%` } as CSSProperties}
               />
               <span className="w-9 text-right tabular-nums text-[var(--win-dim)]">
                 {s["brightness"] ?? 100}%
@@ -704,7 +710,7 @@ function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) =
         </span>
         <div>
           <p className="text-lg font-bold">{os.userName}</p>
-          <p className="text-[var(--win-dim)]">Apple Account · Administrator</p>
+          <p className="text-[var(--win-dim)]">{ACCOUNT_EMAIL} · Mac-and-chOS account · Administrator</p>
         </div>
       </div>
       <Group title="Name">
@@ -734,6 +740,10 @@ function AccountPane({ os, goPane }: { os: AppProps["os"]; goPane: (p: string) =
         {nameError && <p className="px-4 pb-3 text-[12px] text-[#ff453a]">{nameError}</p>}
       </Group>
       <Group>
+        <Row
+          label="Account type"
+          sub="Mac-and-chOS account — display identity only, not signed in to Apple or Google"
+        />
         <Row label="Sign-In & Security" sub={os.hasPassword ? "Password is set" : "No password set"} onClick={() => goPane("users")} />
         <Row label="Users & Groups" onClick={() => goPane("users")} />
       </Group>
@@ -761,6 +771,7 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
             ["System", "Mac-and-chOS — Golden Gate-style desktop, in your browser"],
             ["Serial number", "C02BROWSERVM"],
             ["Startup disk", "Mac-and-chOS HD"],
+            ["Account", `${os.userName} (${ACCOUNT_EMAIL})`],
           ] as Array<[string, string]>
         ).map(([k, v]) => (
           <Row key={k} label={k}>
@@ -954,7 +965,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
         </span>
         <div>
           <p className="text-lg font-bold">{os.userName}</p>
-          <p className="text-[var(--win-dim)]">Admin · /Users/brian</p>
+          <p className="text-[var(--win-dim)]">Admin · {ACCOUNT_EMAIL} · /Users/brian</p>
           <p className="text-[var(--win-dim)]">
             {os.hasPassword ? "Password is set" : "No password set"}
           </p>
@@ -969,7 +980,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
                 Current password
               </label>
               <input
-                name="currentPassword"
+                {...FIELDS.setPassword.currentPassword}
                 id="pw-current"
                 aria-label="Current password"
                 type="password"
@@ -985,7 +996,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
               New password
             </label>
             <input
-              name="newPassword"
+              {...FIELDS.setPassword.newPassword}
               id="pw-new"
               aria-label="New password"
               type="password"
@@ -1000,7 +1011,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
               Verify
             </label>
             <input
-              name="newPassword"
+              {...FIELDS.setPassword.newPassword}
               id="pw-verify"
               aria-label="Verify password"
               type="password"
@@ -1044,7 +1055,7 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
               click-to-enter.
             </p>
             <input
-              name="currentPassword"
+              {...FIELDS.removePassword.currentPassword}
               aria-label="Current password to remove"
               type="password"
               autoComplete="current-password"

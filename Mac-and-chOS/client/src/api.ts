@@ -564,6 +564,158 @@ export const api = {
       return { ok: false, dataBase64: "", contentType: "" };
     }
   },
+  async uploadMedia(args: {
+    name: string;
+    folder: string;
+    dataBase64: string;
+    mimeType: string;
+  }) {
+    const s = load();
+    const folder = /^\/Users\/brian(\/[A-Za-z0-9 ._-]+)*$/.test(args.folder)
+      ? args.folder
+      : `${HOME}/Downloads`;
+    ensureParents(s, `${folder}/x`);
+    const safeName = args.name.replace(/[^\w.\- ]/g, "_");
+    let path = `${folder}/${safeName}`;
+    if (s.files.some((f) => f.path === path)) {
+      const dot = safeName.lastIndexOf(".");
+      const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
+      const ext = dot > 0 ? safeName.slice(dot) : "";
+      path = `${folder}/${stem} ${Date.now()}${ext}`;
+    }
+    s.files.push({
+      path,
+      name: nameOf(path),
+      kind: args.mimeType.startsWith("image/") ? "image" : "file",
+      content: "",
+      size: Math.floor((args.dataBase64.length * 3) / 4),
+      imageUrl: `data:${args.mimeType};base64,${args.dataBase64}`,
+      updatedAt: nowIso(),
+    });
+    save(s);
+    return { path };
+  },
+  async getWeather(args: { query: string }): Promise<{
+    ok: boolean; location: string; summary: string; temperature: number | null;
+    unit: string; description: string; feelsLike: number | null;
+    high: number | null; low: number | null; humidity: number | null;
+    precipChance: number | null; wind: string; uvIndex: number | null;
+    sunrise: string; sunset: string;
+    hourly: Array<{ time: string; temperature: number | null; description: string; precipChance: number | null }>;
+    daily: Array<{ date: string; summary: string; high: number | null; low: number | null; precipChance: number | null }>;
+    alerts: string[];
+  }> {
+    // Standalone: Open-Meteo geocoding + forecast, fetched directly by
+    // the browser (both allow cross-origin reads).
+    const empty = {
+      ok: false, location: args.query, summary: "", temperature: null as number | null,
+      unit: "°F", description: "", feelsLike: null as number | null,
+      high: null as number | null, low: null as number | null,
+      humidity: null as number | null, precipChance: null as number | null,
+      wind: "", uvIndex: null as number | null, sunrise: "", sunset: "",
+      hourly: [] as Array<{ time: string; temperature: number | null; description: string; precipChance: number | null }>,
+      daily: [] as Array<{ date: string; summary: string; high: number | null; low: number | null; precipChance: number | null }>,
+      alerts: [] as string[],
+    };
+    const describe = (code: number): string =>
+      ({ 0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Fog", 51: "Light drizzle", 53: "Drizzle", 55: "Drizzle", 56: "Freezing drizzle", 57: "Freezing drizzle", 61: "Light rain", 63: "Rain", 65: "Heavy rain", 66: "Freezing rain", 67: "Freezing rain", 71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains", 80: "Light showers", 81: "Showers", 82: "Heavy showers", 85: "Snow showers", 86: "Snow showers", 95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail" } as Record<number, string>)[code] ?? "";
+    const clock = (iso: string): string => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    };
+    try {
+      const place = args.query.replace(/\bweather\b/gi, "").replace(/^\s*in\s+/i, "").trim() || "Fairbanks, Alaska";
+      const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place.split(",")[0] ?? place)}&count=1&language=en&format=json`);
+      const geo = (await geoRes.json()) as { results?: Array<{ name: string; admin1?: string; latitude: number; longitude: number }> };
+      const hit = geo.results?.[0];
+      if (!hit) return empty;
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=10`;
+      const res = await fetch(url);
+      if (!res.ok) return empty;
+      const w = (await res.json()) as any;
+      const nowIdx = Math.max(0, (w.hourly?.time ?? []).findIndex((t: string) => new Date(t).getTime() >= Date.now() - 3600_000));
+      return {
+        ok: true,
+        location: hit.admin1 ? `${hit.name}, ${hit.admin1}` : hit.name,
+        summary: describe(w.current?.weather_code ?? -1),
+        temperature: w.current?.temperature_2m ?? null,
+        unit: "°F",
+        description: describe(w.current?.weather_code ?? -1),
+        feelsLike: w.current?.apparent_temperature ?? null,
+        high: w.daily?.temperature_2m_max?.[0] ?? null,
+        low: w.daily?.temperature_2m_min?.[0] ?? null,
+        humidity: w.current?.relative_humidity_2m ?? null,
+        precipChance: w.daily?.precipitation_probability_max?.[0] ?? null,
+        wind: w.current?.wind_speed_10m != null ? `${Math.round(w.current.wind_speed_10m)} mph` : "",
+        uvIndex: w.daily?.uv_index_max?.[0] ?? null,
+        sunrise: clock(w.daily?.sunrise?.[0] ?? ""),
+        sunset: clock(w.daily?.sunset?.[0] ?? ""),
+        hourly: (w.hourly?.time ?? []).slice(nowIdx, nowIdx + 24).map((t: string, i: number) => ({
+          time: clock(t),
+          temperature: w.hourly.temperature_2m?.[nowIdx + i] ?? null,
+          description: describe(w.hourly.weather_code?.[nowIdx + i] ?? -1),
+          precipChance: w.hourly.precipitation_probability?.[nowIdx + i] ?? null,
+        })),
+        daily: (w.daily?.time ?? []).map((d: string, i: number) => ({
+          date: d,
+          summary: describe(w.daily.weather_code?.[i] ?? -1),
+          high: w.daily.temperature_2m_max?.[i] ?? null,
+          low: w.daily.temperature_2m_min?.[i] ?? null,
+          precipChance: w.daily.precipitation_probability_max?.[i] ?? null,
+        })),
+        alerts: [],
+      };
+    } catch {
+      return empty;
+    }
+  },
+  async getQuotes(args: { symbols: string[] }) {
+    // Standalone: Stooq daily quotes fetched directly by the browser.
+    // If the cross-origin read is blocked, quotes come back empty and the
+    // Stocks app shows its no-data state rather than invented prices.
+    const quotes = await Promise.all(
+      args.symbols.slice(0, 16).map(async (symbol) => {
+        const sym = symbol.toUpperCase();
+        const base = {
+          symbol: sym, name: sym, price: null as number | null,
+          change: null as number | null, changePercent: null as number | null,
+          currency: "USD", marketStatus: "", asOf: "",
+          high: null as number | null, low: null as number | null,
+          week52High: null as number | null, week52Low: null as number | null,
+          marketCap: null as number | null, summary: "",
+          history: [] as Array<{ date: string; close: number | null }>,
+        };
+        try {
+          const res = await fetch(`https://stooq.com/q/d/l/?s=${encodeURIComponent(sym.toLowerCase())}.us&i=d`);
+          if (!res.ok) return base;
+          const rows = (await res.text()).trim().split("\n").slice(1)
+            .map((line) => line.split(","))
+            .filter((c) => c.length >= 5 && c[4] !== "N/D");
+          if (rows.length === 0) return base;
+          const last = rows[rows.length - 1]!;
+          const prev = rows[rows.length - 2];
+          const close = Number(last[4]);
+          const prevClose = prev ? Number(prev[4]) : NaN;
+          const closes = rows.map((r) => Number(r[4])).filter((n) => Number.isFinite(n));
+          return {
+            ...base,
+            price: Number.isFinite(close) ? close : null,
+            change: Number.isFinite(prevClose) ? close - prevClose : null,
+            changePercent: Number.isFinite(prevClose) && prevClose !== 0 ? ((close - prevClose) / prevClose) * 100 : null,
+            asOf: last[0] ?? "",
+            high: Number(last[2]) || null,
+            low: Number(last[3]) || null,
+            week52High: closes.length ? Math.max(...closes.slice(-252)) : null,
+            week52Low: closes.length ? Math.min(...closes.slice(-252)) : null,
+            history: rows.slice(-90).map((r) => ({ date: r[0] ?? "", close: Number(r[4]) || null })),
+          };
+        } catch {
+          return base;
+        }
+      }),
+    );
+    return { quotes };
+  },
   async applyGoldenGateTheme(_args: Record<string, never>) {
     const s = load();
     s.settings["wallpaper"] = "golden-gate";

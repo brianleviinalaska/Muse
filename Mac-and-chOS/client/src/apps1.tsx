@@ -10,19 +10,34 @@ type MouseEvent,
 type ReactNode,
 } from "react";
 import {
+ArrowDownCircle,
 ChevronLeft,
 ChevronRight,
 FilePlus2,
+FileText,
 FolderPlus,
 HardDrive,
+House,
+Image as ImageIcon,
 LayoutGrid,
 List,
+Monitor,
+Music,
+NotebookPen,
 Search,
+SquarePen,
 Trash2,
 } from "lucide-react";
 import {
 APPS,
 AppIcon,
+INSTALLED_APPS,
+MIRRORED_COLORS,
+MIRRORED_SYMBOLS,
+MirroredIcon,
+downloadSyncScript,
+makeMirroredApp,
+parseAppsImport,
 FileGlyph,
 HOME,
 TRASH,
@@ -35,6 +50,7 @@ parentOf,
 prettyPath,
 uniquePath,
 type AppProps,
+type OS,
 type VFile,
 } from "./os";
 
@@ -56,10 +72,182 @@ export function ToolbarBtn({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--win-dim)] transition hover:bg-black/10 hover:text-[var(--win-text)] disabled:opacity-30 dark:hover:bg-white/10"
+      className="flex h-[28px] w-[30px] items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] active:bg-black/14 disabled:opacity-28 dark:hover:bg-white/10 dark:active:bg-white/16"
     >
       {children}
     </button>
+  );
+}
+
+/**
+ * Mirror Brian's real Mac apps into Mac-and-chOS: one-step import of
+ * the sync script's file, the script download itself, and manual add.
+ * A browser space cannot scan his Mac directly — the UI says so.
+ */
+export function MirroredAppsControls({
+  os,
+  dark = false,
+}: {
+  os: OS;
+  dark?: boolean;
+}) {
+  const [mode, setMode] = useState<"none" | "add" | "import">("none");
+  const [name, setName] = useState("");
+  const [color, setColor] = useState(MIRRORED_COLORS[2]!);
+  const [symbol, setSymbol] = useState("");
+  const [message, setMessage] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const btn = dark
+    ? "rounded-full bg-white/22 px-3.5 py-1.5 text-[12.5px] font-semibold text-white backdrop-blur-xl transition hover:bg-white/35"
+    : "mac-btn px-3 py-[5px] text-[12.5px] font-medium";
+  const panel = dark
+    ? "mx-auto mt-3 max-w-md rounded-[16px] bg-white/16 p-4 text-left text-white backdrop-blur-xl"
+    : "mb-3 rounded-[12px] bg-black/5 p-3.5 dark:bg-white/8";
+  const field = dark
+    ? "h-[32px] w-full rounded-[8px] bg-white/20 px-2.5 text-white outline-none placeholder-white/60"
+    : "mac-searchfield h-[32px] w-full px-2.5";
+
+  const doImport = async (file: File) => {
+    try {
+      const list = parseAppsImport(await file.text());
+      if (list.length === 0) {
+        setMessage("No apps found in that file. Run “Sync My Mac Apps” on your Mac first, then import Mac-and-chOS-Apps.json.");
+        return;
+      }
+      const added = os.addMirroredApps(list, "import");
+      setMessage(
+        added > 0
+          ? `Mirrored ${added} app${added === 1 ? "" : "s"} from your Mac. They are in Launchpad, Applications, Spotlight, and the Dock.`
+          : "Those apps are already here — nothing new to mirror.",
+      );
+      os.notify("Applications", added > 0 ? `${added} apps mirrored from your Mac.` : "No new apps to mirror.");
+    } catch {
+      setMessage("That file could not be read. Import the Mac-and-chOS-Apps.json file from your Desktop.");
+    }
+  };
+
+  return (
+    <div className={dark ? "mb-10 text-center" : "mb-3"}>
+      <div className={`flex flex-wrap gap-2 ${dark ? "justify-center" : ""}`}>
+        <button type="button" className={btn} onClick={() => setMode(mode === "import" ? "none" : "import")}>
+          Mirror apps from my Mac
+        </button>
+        <button type="button" className={btn} onClick={() => setMode(mode === "add" ? "none" : "add")}>
+          Add app from my Mac
+        </button>
+        {os.mirroredApps.length > 0 && (
+          <span className={`self-center text-[12px] ${dark ? "text-white/80" : "text-[var(--win-dim)]"}`}>
+            {os.mirroredApps.length} mirrored from your Mac
+            {os.localMacApps ? " · synced automatically from this Mac" : ""}
+          </span>
+        )}
+      </div>
+      {mode === "import" && (
+        <div className={panel}>
+          <p className="font-semibold">Auto-mirror your Mac's apps</p>
+          <p className={`mt-1 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
+            This browser space can't read your Mac's Applications folder by
+            itself. Run this one script on your Mac and it lists every app
+            for you — then import the file here and they all appear at once.
+            (The standalone version on your Mac syncs automatically.)
+          </p>
+          <ol className={`mt-2 list-decimal space-y-1 pl-5 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
+            <li>Download “Sync My Mac Apps.command”.</li>
+            <li>On your Mac, right-click it and choose Open (if macOS blocks it, run <span className="font-mono">chmod +x</span> on it in Terminal first).</li>
+            <li>It writes Mac-and-chOS-Apps.json to your Desktop. Import that file below.</li>
+          </ol>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={btn} onClick={downloadSyncScript}>
+              Download sync script
+            </button>
+            <button type="button" className={btn} onClick={() => fileRef.current?.click()}>
+              Import apps file
+            </button>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,.txt,application/json,text/plain"
+            aria-label="Import apps file from your Mac"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void doImport(file);
+              e.target.value = "";
+            }}
+          />
+        </div>
+      )}
+      {mode === "add" && (
+        <form
+          className={panel}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = name.trim();
+            if (!clean) {
+              setMessage("Type the app's name as it appears on your Mac.");
+              return;
+            }
+            const added = os.addMirroredApps([{ name: clean, color, symbol }], "manual");
+            setMessage(
+              added > 0
+                ? `“${clean}” is now in Launchpad, Applications, Spotlight, and the Dock.`
+                : `“${clean}” is already here.`,
+            );
+            if (added > 0) setName("");
+          }}
+        >
+          <p className="font-semibold">Add an app from your Mac</p>
+          <div className="mt-2.5 flex items-center gap-3">
+            <MirroredIcon app={makeMirroredApp(name || "App", "manual", { color, symbol })} size={52} />
+            <input
+              aria-label="App name from your Mac"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="App name, e.g. ProPresenter"
+              className={field}
+            />
+          </div>
+          <p className={`mt-3 text-[11px] font-semibold uppercase tracking-wide ${dark ? "text-white/70" : "text-[var(--win-dim)]"}`}>Icon color</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {MIRRORED_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-label={`Icon color ${c}`}
+                aria-pressed={color === c}
+                onClick={() => setColor(c)}
+                className={`h-7 w-7 rounded-full ${color === c ? "ring-2 ring-white ring-offset-2 ring-offset-transparent" : ""}`}
+                style={{ background: c }}
+              />
+            ))}
+          </div>
+          <p className={`mt-3 text-[11px] font-semibold uppercase tracking-wide ${dark ? "text-white/70" : "text-[var(--win-dim)]"}`}>Icon symbol</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {MIRRORED_SYMBOLS.map((sym) => (
+              <button
+                key={sym || "letter"}
+                type="button"
+                aria-label={sym ? `Icon symbol ${sym}` : "Icon symbol first letter"}
+                aria-pressed={symbol === sym}
+                onClick={() => setSymbol(sym)}
+                className={`${btn} min-w-9 ${symbol === sym ? "outline outline-2 outline-current" : ""}`}
+              >
+                {sym || "Aa"}
+              </button>
+            ))}
+          </div>
+          <button type="submit" className={`${btn} mt-3.5`}>
+            Add app
+          </button>
+        </form>
+      )}
+      {message && (
+        <p role="status" className={`mt-2.5 leading-relaxed ${dark ? "text-white" : ""}`}>
+          {message}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -146,16 +334,16 @@ export function FinderApp({ os, win }: AppProps) {
     setRenaming(null);
   };
 
-  const sidebar: Array<{ label: string; path: string }> = [
-    { label: os.userName, path: HOME },
-    { label: "Desktop", path: `${HOME}/Desktop` },
-    { label: "Documents", path: `${HOME}/Documents` },
-    { label: "Downloads", path: `${HOME}/Downloads` },
-    { label: "Pictures", path: `${HOME}/Pictures` },
-    { label: "Music", path: `${HOME}/Music` },
-    { label: "Notes", path: `${HOME}/Notes` },
-    { label: "Applications", path: "/Applications" },
-    { label: "Trash", path: TRASH },
+  const sidebar: Array<{ label: string; path: string; icon: ReactNode }> = [
+    { label: os.userName, path: HOME, icon: <House size={16} strokeWidth={1.9} /> },
+    { label: "Desktop", path: `${HOME}/Desktop`, icon: <Monitor size={16} strokeWidth={1.9} /> },
+    { label: "Documents", path: `${HOME}/Documents`, icon: <FileText size={16} strokeWidth={1.9} /> },
+    { label: "Downloads", path: `${HOME}/Downloads`, icon: <ArrowDownCircle size={16} strokeWidth={1.9} /> },
+    { label: "Pictures", path: `${HOME}/Pictures`, icon: <ImageIcon size={16} strokeWidth={1.9} /> },
+    { label: "Music", path: `${HOME}/Music`, icon: <Music size={16} strokeWidth={1.9} /> },
+    { label: "Notes", path: `${HOME}/Notes`, icon: <NotebookPen size={16} strokeWidth={1.9} /> },
+    { label: "Applications", path: "/Applications", icon: <LayoutGrid size={16} strokeWidth={1.9} /> },
+    { label: "Trash", path: TRASH, icon: <Trash2 size={16} strokeWidth={1.9} /> },
   ];
 
   const onItemContext = (e: MouseEvent, f: VFile) => {
@@ -171,40 +359,43 @@ export function FinderApp({ os, win }: AppProps) {
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]" onClick={() => setMenu(null)}>
       {/* Sidebar */}
-      <aside className="hidden w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[var(--win-border)] bg-[var(--sidebar-bg)] px-2 py-3 sm:flex">
-        <p className="px-2 pb-1 text-[11px] font-semibold text-[var(--win-dim)]">Favorites</p>
+      <aside className="mac-sidebar hidden w-[184px] shrink-0 flex-col gap-px overflow-y-auto border-r border-[var(--win-border)] px-2.5 py-3 sm:flex">
+        <p className="px-2 pb-1.5 text-[11px] font-semibold text-[var(--win-dim)]">Favorites</p>
         {sidebar.map((s) => (
           <button
             key={s.path}
             type="button"
             onClick={() => navigate(s.path)}
-            className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-left ${
-              cwd === s.path ? "bg-black/10 dark:bg-white/15" : "hover:bg-black/5 dark:hover:bg-white/5"
+            className={`flex h-[28px] items-center gap-2 rounded-[6px] px-2 text-left ${
+              cwd === s.path
+                ? "bg-black/11 font-medium dark:bg-white/16"
+                : "hover:bg-black/5 dark:hover:bg-white/6"
             }`}
           >
-            {s.path === TRASH ? (
-              <Trash2 size={15} className="text-[var(--win-dim)]" />
-            ) : (
-              <span aria-hidden className="text-[15px] leading-none">{s.path === "/Applications" ? "▦" : "▸"}</span>
-            )}
+            <span className={cwd === s.path ? "text-[var(--accent)]" : "text-[var(--win-dim)]"}>
+              {s.icon}
+            </span>
             <span className="truncate">{s.label}</span>
           </button>
         ))}
-        <p className="px-2 pb-1 pt-4 text-[11px] font-semibold text-[var(--win-dim)]">Locations</p>
+        <p className="px-2 pb-1.5 pt-4 text-[11px] font-semibold text-[var(--win-dim)]">Locations</p>
         <button
           type="button"
           onClick={() => navigate("/")}
-          className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-left ${
-            cwd === "/" ? "bg-black/10 dark:bg-white/15" : "hover:bg-black/5 dark:hover:bg-white/5"
+          className={`flex h-[28px] items-center gap-2 rounded-[6px] px-2 text-left ${
+            cwd === "/" ? "bg-black/11 font-medium dark:bg-white/16" : "hover:bg-black/5 dark:hover:bg-white/6"
           }`}
         >
-          <HardDrive size={15} className="text-[var(--win-dim)]" /> Mac-and-chOS HD
+          <span className={cwd === "/" ? "text-[var(--accent)]" : "text-[var(--win-dim)]"}>
+            <HardDrive size={16} strokeWidth={1.9} />
+          </span>
+          <span className="truncate">Mac-and-chOS HD</span>
         </button>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Toolbar */}
-        <div className="flex items-center gap-1 border-b border-[var(--win-border)] px-2 py-1.5">
+        <div className="mac-toolbar flex items-center gap-0.5 px-2 py-[5px]">
           <ToolbarBtn label="Back" onClick={() => goHist(-1)} disabled={histIdx === 0}>
             <ChevronLeft size={18} />
           </ToolbarBtn>
@@ -229,7 +420,7 @@ export function FinderApp({ os, win }: AppProps) {
             <button
               type="button"
               onClick={() => items.forEach((f) => os.deletePath(f.path))}
-              className="rounded-md bg-black/10 px-2.5 py-1 font-medium hover:bg-black/15 dark:bg-white/15 dark:hover:bg-white/20"
+              className="mac-btn px-3 py-[4px] font-medium"
             >
               Empty Trash
             </button>
@@ -247,7 +438,7 @@ export function FinderApp({ os, win }: AppProps) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search"
-              className="h-8 w-36 rounded-md bg-black/10 pl-7 pr-2 outline-none placeholder:text-[var(--win-dim)] focus:ring-2 focus:ring-[var(--accent)] dark:bg-white/10"
+              className="mac-searchfield h-[28px] w-[150px] pl-7 pr-2 text-[13px] placeholder:text-[var(--win-dim)]"
             />
           </label>
         </div>
@@ -275,22 +466,38 @@ export function FinderApp({ os, win }: AppProps) {
           onContextMenu={(e) => e.preventDefault()}
         >
           {isApps ? (
+            <>
+            <MirroredAppsControls os={os} />
             <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2">
-              {APPS.filter((a) => a.id !== "trash" && a.id !== "launchpad").map((a) => (
+              {INSTALLED_APPS.filter((a) => !query.trim() || a.name.toLowerCase().includes(query.trim().toLowerCase())).map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   onDoubleClick={() => os.openApp(a.id)}
                   onClick={() => setSelected(a.id)}
-                  className={`flex flex-col items-center gap-1.5 rounded-lg p-2 ${
-                    selected === a.id ? "bg-[var(--accent)]/20" : ""
-                  }`}
+                  className={`flex flex-col items-center gap-1.5 rounded-lg p-2 ${selected === a.id ? "bg-black/10 dark:bg-white/12" : ""}`}
                 >
                   <AppIcon app={a.id} size={52} />
                   <span className="text-center leading-tight">{a.name}</span>
                 </button>
               ))}
+              {os.mirroredApps
+                .filter((a) => !query.trim() || a.name.toLowerCase().includes(query.trim().toLowerCase()))
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onDoubleClick={() => os.openMirroredApp(a)}
+                    onClick={() => setSelected(a.id)}
+                    className={`flex flex-col items-center gap-1.5 rounded-lg p-2 ${selected === a.id ? "bg-black/10 dark:bg-white/12" : ""}`}
+                  >
+                    <MirroredIcon app={a} size={52} />
+                    <span className="text-center leading-tight">{a.name}</span>
+                    <span className="text-[10px] leading-tight text-[var(--win-dim)]">From your Mac</span>
+                  </button>
+                ))}
             </div>
+            </>
           ) : items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-[var(--win-dim)]">
               <p className="text-base font-medium">{inTrash ? "Trash is empty" : "This folder is empty"}</p>
@@ -311,9 +518,7 @@ export function FinderApp({ os, win }: AppProps) {
                   onDoubleClick={() => openItem(f)}
                   onContextMenu={(e) => onItemContext(e, f)}
                   onKeyDown={(e) => e.key === "Enter" && openItem(f)}
-                  className={`flex cursor-default flex-col items-center gap-1.5 rounded-lg p-2 ${
-                    selected === f.path ? "bg-[var(--accent)]/20" : ""
-                  }`}
+className="flex cursor-default flex-col items-center gap-1.5 rounded-lg p-2"
                 >
                   <FileGlyph file={f} size={52} />
                   {renaming === f.path ? (
@@ -397,10 +602,10 @@ export function FinderApp({ os, win }: AppProps) {
         </div>
 
         {/* Status bar */}
-        <div className="flex items-center justify-between border-t border-[var(--win-border)] px-3 py-1 text-[11px] text-[var(--win-dim)]">
+        <div className="mac-toolbar flex items-center justify-between px-3 py-[3px] text-[11px] text-[var(--win-dim)]">
           <span>
-            {isApps ? `${APPS.length - 2} applications` : `${items.length} item${items.length === 1 ? "" : "s"}`}
-            {selected && !isApps ? `, “${nameOf(selected)}” selected — double-click to open` : ""}
+            {isApps ? `${INSTALLED_APPS.length + os.mirroredApps.length} applications${os.mirroredApps.length ? ` (${os.mirroredApps.length} from your Mac)` : ""}` : `${items.length} item${items.length === 1 ? "" : "s"}`}
+            {selected ? `, “${isApps ? (INSTALLED_APPS.find((a) => a.id === selected)?.name ?? os.mirroredApps.find((a) => a.id === selected)?.name ?? selected) : nameOf(selected)}” selected — double-click to open` : ""}
           </span>
           <span>{fmtSize(totalSize)} used</span>
         </div>
@@ -408,7 +613,7 @@ export function FinderApp({ os, win }: AppProps) {
 
       {menu && (
         <div
-          className="mac-menu fixed z-[200] w-52 py-1 text-[13px]"
+          className="mac-menu fixed z-[200] w-56 p-[5px] text-[13px]"
           style={{ left: Math.min(menu.x, window.innerWidth - 220), top: Math.min(menu.y, window.innerHeight - 190) }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -470,12 +675,14 @@ export function MenuItem({
     <button
       type="button"
       onClick={onClick}
-      className={`flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[var(--accent)] hover:text-white ${
+      className={`flex w-full items-center justify-between gap-6 rounded-[6px] px-2.5 py-[4.5px] text-left leading-tight hover:bg-[var(--accent)] hover:text-white ${
         danger ? "text-[#ff453a]" : ""
       }`}
     >
-      <span>{label}</span>
-      {shortcut && <span className="text-[11px] opacity-60">{shortcut}</span>}
+      <span className="truncate">{label}</span>
+      {shortcut && (
+        <span className="shrink-0 text-[12px] tracking-[0.08em] opacity-55">{shortcut}</span>
+      )}
     </button>
   );
 }
@@ -782,7 +989,7 @@ export function TerminalApp({ os, close }: AppProps) {
 
   return (
     <div
-      className="flex h-full flex-col bg-[#1e1e1e]/95 font-mono text-[12.5px] leading-relaxed text-[#e8e8e8]"
+      className="flex h-full flex-col bg-[#1a1a1c] font-[ui-monospace,'SF_Mono',Menlo,Monaco,monospace] text-[12.5px] leading-[1.55] text-[#e8e8e8]"
       onClick={() => inputRef.current?.focus()}
     >
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2">
@@ -854,17 +1061,17 @@ export function TextEditApp({ os, win }: AppProps) {
 
   return (
     <div className="flex h-full flex-col text-[13px] text-[var(--win-text)]">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--win-border)] px-3 py-1.5">
+      <div className="mac-toolbar flex flex-wrap items-center gap-2 px-3 py-[5px]">
         <span className="font-semibold">
           {path ? nameOf(path) : "Untitled"}
           {dirty ? " — Edited" : ""}
         </span>
         <span className="text-[var(--win-dim)]">{path ? prettyPath(path) : "Not saved yet"}</span>
         <span className="flex-1" />
-        <button type="button" aria-label="Smaller text" onClick={() => setFontSize((s) => Math.max(11, s - 1))} className="rounded-md bg-black/10 px-2 py-1 dark:bg-white/10">A−</button>
-        <button type="button" aria-label="Bigger text" onClick={() => setFontSize((s) => Math.min(24, s + 1))} className="rounded-md bg-black/10 px-2 py-1 dark:bg-white/10">A+</button>
+        <button type="button" aria-label="Smaller text" onClick={() => setFontSize((s) => Math.max(11, s - 1))} className="mac-btn px-2.5 py-[3px] text-[12px] font-medium">A−</button>
+        <button type="button" aria-label="Bigger text" onClick={() => setFontSize((s) => Math.min(24, s + 1))} className="mac-btn px-2.5 py-[3px] text-[12px] font-medium">A+</button>
         {path ? (
-          <button type="button" onClick={save} className="rounded-md bg-[var(--accent)] px-3 py-1 font-medium text-white">
+          <button type="button" onClick={save} className="mac-btn mac-btn-primary px-3.5 py-[3px] font-medium">
             Save
           </button>
         ) : (
@@ -874,7 +1081,7 @@ export function TextEditApp({ os, win }: AppProps) {
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
               placeholder="Name in Documents"
-              className="h-8 w-40 rounded-md bg-black/10 px-2 outline-none dark:bg-white/10"
+              className="mac-searchfield h-[28px] w-44 px-2.5 placeholder:text-[var(--win-dim)]"
             />
             <button type="button" onClick={saveAs} disabled={!saveName.trim()} className="rounded-md bg-[var(--accent)] px-3 py-1 font-medium text-white disabled:opacity-40">
               Save
@@ -882,6 +1089,7 @@ export function TextEditApp({ os, win }: AppProps) {
           </>
         )}
       </div>
+      <div className="flex min-h-0 flex-1 justify-center overflow-y-auto bg-black/12 px-4 py-5 dark:bg-black/35">
       <textarea
         aria-label="Document text"
         value={text}
@@ -896,10 +1104,11 @@ export function TextEditApp({ os, win }: AppProps) {
           }
         }}
         placeholder="Start typing…"
-        className="min-h-0 flex-1 resize-none bg-[var(--win-bg)] p-4 leading-relaxed outline-none"
+        className="min-h-full w-full max-w-[660px] resize-none rounded-[3px] bg-[var(--win-bg)] px-9 py-8 leading-[1.65] shadow-[0_4px_24px_rgba(0,0,0,0.28)] outline-none ring-1 ring-black/10"
         style={{ fontSize }}
       />
-      <div className="border-t border-[var(--win-border)] px-3 py-1 text-[11px] text-[var(--win-dim)]">
+      </div>
+      <div className="mac-toolbar px-3 py-[3px] text-[11px] text-[var(--win-dim)]">
         {words} words · {text.length} characters
       </div>
     </div>
@@ -956,7 +1165,7 @@ export function NotesApp({ os }: AppProps) {
 
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]">
-      <aside className="flex w-52 shrink-0 flex-col border-r border-[var(--win-border)] bg-[var(--sidebar-bg)] max-sm:w-36">
+      <aside className="mac-sidebar flex w-[218px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-36">
         <div className="flex items-center gap-1 p-2">
           <label className="relative flex-1">
             <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--win-dim)]" />
@@ -965,11 +1174,11 @@ export function NotesApp({ os }: AppProps) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search"
-              className="h-8 w-full rounded-md bg-black/10 pl-7 pr-2 outline-none dark:bg-white/10"
+              className="mac-searchfield h-[28px] w-full pl-7 pr-2 placeholder:text-[var(--win-dim)]"
             />
           </label>
-          <button type="button" aria-label="New note" onClick={newNote} className="flex h-8 w-8 items-center justify-center rounded-md text-lg hover:bg-black/10 dark:hover:bg-white/10">
-            ✎
+          <button type="button" aria-label="New note" onClick={newNote} className="flex h-[28px] w-[30px] shrink-0 items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10">
+            <SquarePen size={16} strokeWidth={1.9} />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
@@ -979,8 +1188,8 @@ export function NotesApp({ os }: AppProps) {
               key={n.path}
               type="button"
               onClick={() => setSelected(n.path)}
-              className={`mb-1 w-full rounded-lg px-2.5 py-2 text-left ${
-                n.path === activePath ? "bg-[#e8c96a]/50 dark:bg-[#e8c96a]/25" : "hover:bg-black/5 dark:hover:bg-white/5"
+              className={`mb-0.5 w-full rounded-[9px] px-3 py-2.5 text-left ${
+                n.path === activePath ? "bg-[#e8c96a]/55 dark:bg-[#e8c96a]/28" : "hover:bg-black/5 dark:hover:bg-white/5"
               }`}
             >
               <span className="block truncate font-semibold">{titleOf(n)}</span>
@@ -995,7 +1204,7 @@ export function NotesApp({ os }: AppProps) {
       <div className="flex min-w-0 flex-1 flex-col">
         {active ? (
           <>
-            <div className="flex items-center justify-between border-b border-[var(--win-border)] px-3 py-1.5">
+            <div className="mac-toolbar flex items-center justify-between px-3 py-[5px]">
               <span className="truncate text-[var(--win-dim)]">
                 {new Date(active.updatedAt).toLocaleString("en-US", {
                   month: "long",
@@ -1022,13 +1231,13 @@ export function NotesApp({ os }: AppProps) {
               value={draft}
               onChange={(e) => onEdit(e.target.value)}
               placeholder="Start writing…"
-              className="min-h-0 flex-1 resize-none bg-[var(--win-bg)] p-4 text-[14px] leading-relaxed outline-none"
+              className="min-h-0 flex-1 resize-none bg-[var(--win-bg)] px-6 py-5 text-[14px] leading-[1.65] outline-none"
             />
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--win-dim)]">
             <p>No note selected</p>
-            <button type="button" onClick={newNote} className="rounded-md bg-[var(--accent)] px-3 py-1.5 font-medium text-white">
+            <button type="button" onClick={newNote} className="mac-btn mac-btn-primary px-3.5 py-[5px] font-medium">
               New Note
             </button>
           </div>

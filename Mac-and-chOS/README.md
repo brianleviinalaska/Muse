@@ -8,19 +8,33 @@
 > apps), not just this one. This is a downloadable ZIP with a double-click
 > launcher — not a signed/notarized App Store app. See the Mac steps below.
 
-A full macOS-style desktop that runs in your browser: boot and login
-screen, menu bar, magnifying Dock, draggable/resizable/minimizable
-windows, Spotlight (Cmd+Space), Launchpad, Control Center, Notification
-Center, full-screen mode (menu-bar expand button or Ctrl+Cmd+F), and
-Apple-menu sleep/restart/lock/shut down. Twelve working apps — Finder,
-Safari (loads real websites inside the desktop; in this standalone
-version your browser fetches pages directly, so sites that block
-cross-origin reads fall back to a live frame or open-in-a-full-tab), Notes, Calendar, Photos (import your own pictures),
-Spotify (search and 30-second previews fetched
-directly from Apple's public catalog), Terminal (a real shell with ls/cd/cat/echo/mkdir/rm/open/
-neofetch), TextEdit, Calculator, Clock, System Settings (wallpaper,
-appearance, accent, Dock), and Trash — all sharing one persistent
-virtual filesystem.
+A full macOS-style desktop that runs in your browser, signed in as
+Brianleviinalaska: boot and login screen (set a real login password in
+System Settings > Users & Groups), menu bar, magnifying Dock,
+draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
+Launchpad with an X to exit, Control Center, Notification Center,
+Mission Control, Siri, full-screen mode, Force Quit Applications, and
+Apple-menu sleep/restart/lock/shut down. The full default Mac app set
+is here — Finder, Safari (real websites inside the desktop; standalone
+your browser fetches pages directly, so sites that block cross-origin
+reads fall back to a live frame or a full tab), Mail, Messages,
+Contacts, Reminders, Notes, Calendar, Photos, Maps, Weather, FaceTime,
+App Store, Podcasts, TV, Books, News, Stocks, Find My, Photo Booth,
+Preview, QuickTime Player, Voice Memos, Freeform, Chess, Activity
+Monitor, Disk Utility, Time Machine, Terminal, TextEdit, Calculator,
+Clock, System Settings, and Trash — with Spotify instead of Music,
+all sharing one persistent virtual filesystem. Weather, stocks, news,
+and catalogs show real data fetched by your browser.
+
+**Your real Mac apps, automatically:** because this standalone version
+runs on your own Mac, its local server scans your Applications folders
+(`/Applications`, `~/Applications`, `/System/Applications`) and the
+apps screen, Finder Applications, and Spotlight auto-reflect the apps
+actually on your computer — no typing, no import. Clicking a mirrored
+app can launch the real app. Messages and Mail can also send through
+the real Messages/Mail apps on your Mac (each send needs your click;
+macOS may ask for Automation permission the first time). The server
+listens on 127.0.0.1 only.
 
 Honest note: this is **not** a real Apple macOS virtual machine — real
 macOS only runs on Apple hardware, so native Mac apps can't run inside
@@ -91,5 +105,7 @@ Then open the local address on port 5181 in your browser. Press
     bun run build
 
 That makes a `dist/` folder (a copy is already included in the ZIP).
-Serve it with `bun run preview`, then open the local address on
-port 5181.
+Serve it with `bun server.mjs` (or `npm start`), then open the local
+address on port 5181. Serving `dist/` any other way still shows the
+desktop, but without the real-Applications scan and Messages/Mail
+bridges, which need `server.mjs`.
