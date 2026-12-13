@@ -107,11 +107,23 @@ interface Toast {
 
 const MENU_NAMES = ["File", "Edit", "View", "Window", "Help"] as const;
 
-// The signed-in account for THIS browser. A new person on their own
-// device starts with no session — signed out, never on Brian's account
-// by default — and signs in (or creates an account) with their own
-// email at the login screen. Logging out clears the session.
+// The signed-in account for THIS browser/device. A new person on their
+// own device starts with no session — signed out, never on Brian's
+// account by default — and signs in (or creates an account) with their
+// own email at the login screen. After that, this device remembers the
+// account: reopening Mac-and-chOS resumes that account's desktop
+// (unless "Keep me signed in on this device" was turned off), and the
+// login screen preselects the last account used here after log out,
+// restart, or shut down. Logging out revokes and clears the session;
+// only the account's identity stays remembered for the picker.
 const SESSION_KEY = "mac-and-chos.session.v1";
+const REMEMBERED_ACCOUNT_KEY = "mac-and-chos.remembered-account.v1";
+
+interface RememberedAccount {
+  id: string;
+  email: string;
+  name: string;
+}
 
 function loadSession(): { email: string; token: string } {
   try {
@@ -127,11 +139,62 @@ function loadSession(): { email: string; token: string } {
   }
 }
 
+function storeSession(email: string, token: string) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ email, token }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function clearStoredSession() {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function loadRememberedAccount(): RememberedAccount | null {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      id?: unknown;
+      email?: unknown;
+      name?: unknown;
+    };
+    if (typeof parsed.id !== "string" || !parsed.id) return null;
+    return {
+      id: parsed.id,
+      email: typeof parsed.email === "string" ? parsed.email : "",
+      name: typeof parsed.name === "string" ? parsed.name : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function storeRememberedAccount(account: RememberedAccount) {
+  try {
+    localStorage.setItem(REMEMBERED_ACCOUNT_KEY, JSON.stringify(account));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const [session, setSession] = useState(loadSession);
   const sessionEmail = session.email;
   const sessionToken = session.token;
+  // Whether this device keeps the session between visits ("Keep me
+  // signed in on this device"). True when a stored session was found.
+  const [sessionRemembered, setSessionRemembered] = useState(
+    () => Boolean(loadSession().token),
+  );
+  const [rememberedAccount, setRememberedAccount] =
+    useState<RememberedAccount | null>(loadRememberedAccount);
   const stateQuery = useQuery({
     queryKey: ["state", sessionEmail],
     queryFn: () => api.getState({ token: sessionToken }),
@@ -214,7 +277,12 @@ export function App() {
   const [mailBridge, setMailBridge] = useState(false);
   const [standalone, setStandalone] = useState(false);
   const [loginReason, setLoginReason] = useState<"boot" | "lock" | "logout" | "sleep">("boot");
+  // Reopening Mac-and-chOS resumes the remembered account's desktop.
+  // An in-app Restart / Shut Down instead lands on the login screen
+  // (with that account preselected), like a real Mac.
+  const [bootResume, setBootResume] = useState(true);
   const [screenSaverOn, setScreenSaverOn] = useState(false);
+  const bootStartRef = useRef(0);
   const zRef = useRef(10);
   const winIdRef = useRef(1);
   const toastIdRef = useRef(1);
@@ -225,11 +293,85 @@ export function App() {
     return () => clearInterval(t);
   }, []);
 
+  // Keep the remembered identity in step with the signed-in account
+  // (name/email can change in Settings; the session token is what
+  // actually authenticates, the stored email is just a label).
   useEffect(() => {
-    if (phase !== "boot") return;
-    const t = setTimeout(() => setPhase("login"), 320);
-    return () => clearTimeout(t);
-  }, [phase]);
+    if (!account || !sessionToken) return;
+    const remembered = {
+      id: account.id,
+      email: account.email,
+      name: account.name,
+    };
+    setRememberedAccount((prev) =>
+      prev?.id === remembered.id &&
+      prev.email === remembered.email &&
+      prev.name === remembered.name
+        ? prev
+        : remembered,
+    );
+    storeRememberedAccount(remembered);
+    if (sessionRemembered) storeSession(account.email, sessionToken);
+    if (sessionEmail !== account.email) {
+      setSession({ email: account.email, token: sessionToken });
+    }
+  }, [account, sessionToken, sessionEmail, sessionRemembered]);
+
+  useEffect(() => {
+    if (phase !== "boot") {
+      bootStartRef.current = 0;
+      return;
+    }
+    if (!bootStartRef.current) bootStartRef.current = Date.now();
+    // Wait for the account check so a remembered session can resume
+    // straight to its desktop instead of flashing the login picker,
+    // but finish as soon as it lands (the boot screen is a beat, not
+    // a wait). A slow or failed check still lands on the login screen.
+    const bootElapsed = Date.now() - bootStartRef.current;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (bootResume && sessionToken && account) {
+        setPhase("desktop");
+        return;
+      }
+      if (
+        bootResume &&
+        sessionToken &&
+        stateQuery.isSuccess &&
+        !account
+      ) {
+        // The remembered session expired or was revoked elsewhere:
+        // forget the dead token, keep the account preselected.
+        clearStoredSession();
+        setSessionRemembered(false);
+        setSession({ email: "", token: "" });
+      }
+      setPhase("login");
+    };
+    const giveUp = setTimeout(
+      finish,
+      Math.max(0, 6000 - bootElapsed),
+    );
+    if (stateQuery.isSuccess || stateQuery.isError) {
+      const t = setTimeout(finish, Math.max(0, 350 - bootElapsed));
+      return () => {
+        clearTimeout(giveUp);
+        clearTimeout(t);
+      };
+    }
+    return () => {
+      clearTimeout(giveUp);
+    };
+  }, [
+    phase,
+    bootResume,
+    sessionToken,
+    account,
+    stateQuery.isSuccess,
+    stateQuery.isError,
+  ]);
 
   useEffect(() => {
     const nav = navigator as Navigator & {
@@ -383,6 +525,22 @@ export function App() {
     setLoginReason("lock");
     setPhase("login");
   }, []);
+
+  // "Keep me signed in on this device" (Users & Groups): store or drop
+  // this browser's session token. Turning it off keeps the current
+  // desktop signed in until log out / close, but the next visit starts
+  // at the login screen with this account preselected.
+  const setRememberOnDevice = useCallback(
+    (remember: boolean) => {
+      setSessionRemembered(remember);
+      if (remember && account && sessionToken) {
+        storeSession(account.email, sessionToken);
+      } else if (!remember) {
+        clearStoredSession();
+      }
+    },
+    [account, sessionToken],
+  );
 
   // ---- optimistic state updates + server persistence ----
   const patchState = useCallback(
@@ -602,6 +760,8 @@ export function App() {
       hasPassword: state.hasPassword,
       lockScreen,
       signOut: () => powerActionRef.current("logout"),
+      rememberOnDevice: sessionRemembered,
+      setRememberOnDevice,
       openCall: () => setOverlay("siri"),
       openApp: (app, opts) => openApp(app, opts),
       mirroredApps,
@@ -719,7 +879,7 @@ export function App() {
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
+    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, sessionRemembered, setRememberOnDevice, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
   );
 
   // ---- window management ----
@@ -984,26 +1144,28 @@ export function App() {
       setLoginReason(phase === "desktop" ? "sleep" : "boot");
       setPhase("sleep");
     } else if (action === "restart") {
+      // Restart lands on the login screen like a real Mac — the last
+      // account stays preselected, but the password (if any) is asked.
       setWindows([]);
+      setBootResume(false);
       setLoginReason("boot");
       setPhase("boot");
     } else if (action === "shutdown") {
       setWindows([]);
+      setBootResume(false);
       setLoginReason("boot");
       setPhase("off");
     } else if (action === "lock") {
       setLoginReason("lock");
       setPhase("login");
     } else {
-      // Log out: clear this browser's session so the next person
-      // starts signed out, not on this account.
+      // Log out: revoke and clear this browser's session so nobody is
+      // signed in. The account itself stays remembered on this device
+      // and is preselected at the login screen.
       setWindows([]);
       void api.signOut({ token: sessionToken }).catch(() => undefined);
-      try {
-        localStorage.removeItem(SESSION_KEY);
-      } catch {
-        /* storage unavailable */
-      }
+      clearStoredSession();
+      setSessionRemembered(false);
       setSession({ email: "", token: "" });
       setLoginReason("logout");
       setPhase("login");
@@ -1047,16 +1209,23 @@ export function App() {
   }, [settings]);
 
   // A successful sign-in (or unlock): remember the account on this
-  // browser, load that account's own desktop, then show it.
-  const enterDesktop = async (signedIn: AccountInfo, token: string) => {
-    try {
-      localStorage.setItem(
-        SESSION_KEY,
-        JSON.stringify({ email: signedIn.email, token }),
-      );
-    } catch {
-      /* storage unavailable */
-    }
+  // device, keep the session here too unless they turned that off,
+  // load that account's own desktop, then show it.
+  const enterDesktop = async (
+    signedIn: AccountInfo,
+    token: string,
+    remember = true,
+  ) => {
+    const remembered = {
+      id: signedIn.id,
+      email: signedIn.email,
+      name: signedIn.name,
+    };
+    setRememberedAccount(remembered);
+    storeRememberedAccount(remembered);
+    setSessionRemembered(remember);
+    if (remember) storeSession(signedIn.email, token);
+    else clearStoredSession();
     if (signedIn.email !== sessionEmail || token !== sessionToken) {
       setSession({ email: signedIn.email, token });
       await queryClient
@@ -1140,6 +1309,8 @@ export function App() {
           accounts={accounts}
           sessionAccount={account}
           sessionToken={sessionToken}
+          rememberedAccount={rememberedAccount}
+          sessionRemembered={sessionRemembered}
           reason={loginReason}
           now={now}
           onEnter={enterDesktop}
@@ -1528,6 +1699,8 @@ function LoginScreen({
   accounts,
   sessionAccount,
   sessionToken,
+  rememberedAccount,
+  sessionRemembered,
   reason,
   now,
   onEnter,
@@ -1540,27 +1713,54 @@ function LoginScreen({
   accounts: AccountInfo[];
   sessionAccount: AccountInfo | null;
   sessionToken: string;
+  rememberedAccount: RememberedAccount | null;
+  sessionRemembered: boolean;
   reason: "boot" | "lock" | "logout" | "sleep";
   now: Date;
-  onEnter: (account: AccountInfo, token: string) => Promise<void>;
+  onEnter: (
+    account: AccountInfo,
+    token: string,
+    remember?: boolean,
+  ) => Promise<void>;
   onPower: (a: "sleep" | "restart" | "shutdown") => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   requirePasswordOnWake: boolean;
   clock24: boolean;
 }) {
-  // Lock/sleep wake returns to the signed-in account; boot and logout
-  // start signed out with nobody preselected — never on the owner's
-  // account by default.
+  // This device remembers the last account signed in here and
+  // preselects it (like a real Mac's login window). A device that has
+  // never signed in starts with nobody preselected — never on the
+  // owner's account by default. Lock/sleep wake returns to the
+  // signed-in account.
   const waking = (reason === "lock" || reason === "sleep") && sessionAccount;
+  const remembered =
+    accounts.find((a) => a.id === rememberedAccount?.id) ?? null;
+  const initialAccount = waking ? sessionAccount : remembered;
   const [mode, setMode] = useState<"pick" | "password" | "signin" | "setup">(
-    waking ? "password" : "pick",
+    initialAccount ? "password" : "pick",
   );
   const [selected, setSelected] = useState<AccountInfo | null>(
-    waking ? sessionAccount : null,
+    initialAccount,
   );
+  // Keep this device signed in between visits. On by default for a
+  // fresh sign-in; unlocking keeps whatever the account already chose.
+  const [keepSignedIn, setKeepSignedIn] = useState(
+    waking ? sessionRemembered : true,
+  );
+  // After log out the account list reloads a beat after this screen
+  // mounts, so the remembered account may only become preselectable
+  // then. Do that once, unless the person has already chosen.
+  const loginTouchedRef = useRef(Boolean(initialAccount));
+  useEffect(() => {
+    if (loginTouchedRef.current || !remembered || selected || mode !== "pick")
+      return;
+    loginTouchedRef.current = true;
+    setSelected(remembered);
+    setMode("password");
+  }, [remembered, selected, mode]);
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(rememberedAccount?.email ?? "");
   const [password, setPassword] = useState("");
   const [verify, setVerify] = useState("");
   // Setup Assistant (like setting up a new Mac): hello → email →
@@ -1575,6 +1775,7 @@ function LoginScreen({
   const [setupAccent, setSetupAccent] = useState("#b5654a");
 
   const startSetup = () => {
+    loginTouchedRef.current = true;
     setError("");
     setSetupStep(0);
     setMode("setup");
@@ -1605,10 +1806,11 @@ function LoginScreen({
       return;
     }
     setError("");
-    await onEnter(res.account, res.token);
+    await onEnter(res.account, res.token, keepSignedIn);
   };
 
   const pickAccount = (account: AccountInfo) => {
+    loginTouchedRef.current = true;
     setError("");
     setPassword("");
     if (account.hasPassword) {
@@ -1626,11 +1828,23 @@ function LoginScreen({
   const submitPassword = async () => {
     if (!selected || busy) return;
     if (!needsPassword) {
-      // Already signed in on this browser (lock screen, password not
-      // required on wake): click-to-enter.
       setBusy(true);
       try {
-        await onEnter(selected, sessionToken);
+        if (
+          sessionAccount &&
+          selected.id === sessionAccount.id &&
+          sessionToken
+        ) {
+          // Already signed in on this device (lock screen, password
+          // not required on wake): click-to-enter.
+          await onEnter(selected, sessionToken, keepSignedIn);
+        } else {
+          // Remembered account after log out / restart, with no
+          // password set: sign in fresh.
+          await finishSignIn(selected.id, "");
+        }
+      } catch {
+        setLoginError("Couldn't sign in. Try again.");
       } finally {
         setBusy(false);
       }
@@ -1750,7 +1964,7 @@ function LoginScreen({
         return;
       }
       setError("");
-      await onEnter(res.account, res.token);
+      await onEnter(res.account, res.token, keepSignedIn);
     } catch {
       setError("Couldn't create the account. Check the email and try again.");
     } finally {
@@ -1785,6 +1999,25 @@ function LoginScreen({
     "h-[38px] w-full rounded-full bg-white/90 text-[14px] font-semibold text-black shadow-[0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl transition hover:bg-white active:scale-[0.98] disabled:opacity-50";
   const ghostBtn =
     "rounded-full bg-white/20 px-4 py-2 text-[13px] font-medium text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl transition hover:bg-white/32 active:scale-[0.98] disabled:opacity-50";
+
+  const rememberToggle = (onLight = false) => (
+    <label
+      className={`flex cursor-pointer items-center gap-2 text-[13px] font-medium ${
+        onLight
+          ? "text-[#3a3a3c]"
+          : "text-white/90 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]"
+      }`}
+    >
+      <input
+        type="checkbox"
+        aria-label="Keep me signed in on this device"
+        checked={keepSignedIn}
+        onChange={(e) => setKeepSignedIn(e.target.checked)}
+        className="h-4 w-4 shrink-0 accent-[#0a84ff]"
+      />
+      Keep me signed in on this device
+    </label>
+  );
 
   if (mode === "setup") {
     const setupField =
@@ -2143,9 +2376,13 @@ function LoginScreen({
                           </div>
                         ))}
                       </dl>
+                      <div className="mt-4 flex justify-center">
+                        {rememberToggle(true)}
+                      </div>
                       <p className="mt-3 text-center text-[12.5px] leading-relaxed text-[#6e6e73]">
                         Your desktop, files, and settings are yours alone —
-                        nobody else signs in as you.
+                        nobody else signs in as you. This device will
+                        remember your account.
                       </p>
                     </div>
                   )}
@@ -2248,8 +2485,9 @@ function LoginScreen({
               Who's using this Mac?
             </p>
             <p className="mb-5 mt-1 max-w-md text-center text-[13px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-              Nobody is signed in. Pick your account, sign in with your
-              own email, or set up a new account like a new Mac.
+              {remembered
+                ? `This device remembers ${remembered.name}. Pick your account, sign in with your own email, or set up a new account like a new Mac.`
+                : "Nobody is signed in. Pick your account, sign in with your own email, or set up a new account like a new Mac."}
             </p>
             <div className="flex max-w-2xl flex-wrap items-start justify-center gap-5">
               {accounts.map((account) => (
@@ -2267,7 +2505,11 @@ function LoginScreen({
                   <span className="max-w-full truncate text-[15px] font-semibold [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
                     {account.name}
                   </span>
-
+                  {remembered?.id === account.id && (
+                    <span className="rounded-full bg-white/24 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-md">
+                      Last signed in here
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -2276,11 +2518,13 @@ function LoginScreen({
                 {error}
               </p>
             )}
-            <div className="mt-7 flex flex-wrap justify-center gap-2.5">
+            <div className="mt-6">{rememberToggle()}</div>
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               <button
                 type="button"
                 className={ghostBtn}
                 onClick={() => {
+                  loginTouchedRef.current = true;
                   setError("");
                   setMode("signin");
                 }}
@@ -2315,6 +2559,11 @@ function LoginScreen({
             <p className="mt-3.5 text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
               {selected.name}
             </p>
+            {remembered?.id === selected.id && reason !== "lock" && (
+              <p className="mt-1 text-[12.5px] font-medium text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
+                Welcome back — this device remembered your account.
+              </p>
+            )}
             <div className="mb-3.5" />
             {needsPassword ? (
               <form
@@ -2358,10 +2607,12 @@ function LoginScreen({
                 {error}
               </p>
             )}
+            <div className="mt-4">{rememberToggle()}</div>
             <button
               type="button"
               className="mt-4 text-[13px] font-medium text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
               onClick={() => {
+                loginTouchedRef.current = true;
                 setError("");
                 setPassword("");
                 setSelected(null);
@@ -2416,6 +2667,9 @@ function LoginScreen({
                 {error}
               </p>
             )}
+            <div className="flex justify-center py-0.5">
+              {rememberToggle()}
+            </div>
             <button type="submit" disabled={busy} className={primaryBtn}>
               {busy ? "…" : "Sign In"}
             </button>
@@ -2431,6 +2685,7 @@ function LoginScreen({
                 type="button"
                 className="text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
                 onClick={() => {
+                  loginTouchedRef.current = true;
                   setError("");
                   setMode("pick");
                 }}

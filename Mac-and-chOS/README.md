@@ -19,7 +19,13 @@ account name, and password, then appearance, accent, and wallpaper)
 onto their own desktop; email, name, and password stay editable later
 in System Settings > Users & Groups, and an email change carries
 their data over. Accounts are local to this desktop — not Apple ID or
-Google sign-in, and no email is sent. Boot and login screen, menu bar, magnifying Dock,
+Google sign-in, and no email is sent. Each device remembers the
+account signed in on it ("Keep me signed in on this device", on by
+default, opt out in Users & Groups): reopening resumes that
+account's desktop with a 90-day renewing session, and after log out,
+Restart, or Shut Down the login screen preselects the remembered
+account with its email prefilled — password still asked. A new
+device starts signed out. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, Control Center, Notification Center,
 Mission Control, Siri (a no-video voice call with Raven, Brian's Muse

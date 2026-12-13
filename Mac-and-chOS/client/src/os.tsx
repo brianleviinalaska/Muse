@@ -326,10 +326,10 @@ export interface WinState {
   payloadPane?: string;
 }
 
-// The desktop owner's account. Nobody is signed in to it by default:
-// the login screen starts signed out, and each person can create and
-// sign in to their own account with their own email (a local
-// Mac-and-chOS account — not an Apple ID or Google sign-in).
+// The desktop owner's account. Nobody is signed in to it by default on
+// a new device: each person creates and signs in to their own account
+// with their own email (a local Mac-and-chOS account — not an Apple ID
+// or Google sign-in), and that device then remembers their account.
 export const OWNER_NAME = "Brianleviinalaska";
 export const OWNER_EMAIL = "brianleviinalaska@gmail.com";
 
@@ -360,6 +360,10 @@ export interface OS {
   hasPassword: boolean;
   lockScreen: () => void;
   signOut: () => void;
+  // Whether this device remembers the sign-in between visits, and the
+  // toggle for it (Users & Groups).
+  rememberOnDevice: boolean;
+  setRememberOnDevice: (remember: boolean) => void;
   // Opens the Siri no-video call with Raven.
   openCall: () => void;
   openApp: (app: AppId, opts?: { path?: string; pane?: string; title?: string }) => void;

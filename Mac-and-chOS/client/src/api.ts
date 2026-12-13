@@ -334,14 +334,17 @@ async function sha256Hex(text: string): Promise<string> {
   );
   return bytesToHex(new Uint8Array(digest));
 }
-const SESSION_DAYS = 30;
+// A remembered sign-in lasts 90 days and renews while the account is
+// active, matching the Muse space.
+const SESSION_DAYS = 90;
+const SESSION_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
 async function issueSession(s: Stored, email: string): Promise<string> {
   const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   s.sessions = s.sessions ?? [];
   s.sessions.push({
     tokenHash: await sha256Hex(token),
     email,
-    expiresAt: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
+    expiresAt: Date.now() + SESSION_MS,
   });
   save(s);
   return token;
@@ -354,10 +357,16 @@ async function sessionAccount(
   const tokenHash = await sha256Hex(token);
   const session = (s.sessions ?? []).find((x) => x.tokenHash === tokenHash);
   if (!session) return null;
-  if (session.expiresAt < Date.now()) {
+  const now = Date.now();
+  if (session.expiresAt < now) {
     s.sessions = (s.sessions ?? []).filter((x) => x.tokenHash !== tokenHash);
     save(s);
     return null;
+  }
+  // Renew remembered sessions while the account stays active.
+  if (session.expiresAt < now + SESSION_MS - 24 * 60 * 60 * 1000) {
+    session.expiresAt = now + SESSION_MS;
+    save(s);
   }
   return accountByEmail(s, session.email);
 }

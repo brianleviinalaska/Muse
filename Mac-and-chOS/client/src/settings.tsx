@@ -1182,6 +1182,31 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
         </Group>
       )}
 
+      <Group title="This Device">
+        <Row
+          label="Keep me signed in on this device"
+          sub={
+            os.rememberOnDevice
+              ? `Mac-and-chOS remembers ${os.accountEmail} here and reopens on your desktop. Log out to end it.`
+              : "Off — the next visit starts at the login screen, with your account preselected."
+          }
+        >
+          <Toggle
+            label="Keep me signed in on this device"
+            checked={os.rememberOnDevice}
+            onChange={(on) => {
+              os.setRememberOnDevice(on);
+              os.notify(
+                "Users & Groups",
+                on
+                  ? "This device will remember your account and keep you signed in."
+                  : "This device won't keep you signed in. Your account stays preselected at login.",
+              );
+            }}
+          />
+        </Row>
+      </Group>
+
       <Group title="Accounts on This Mac">
         {os.accounts.map((account) => (
           <Row
@@ -1198,7 +1223,8 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
           <p className="mb-3 leading-relaxed text-[var(--win-dim)]">
             Each person signs in with their own email and gets their own
             files and settings. Signing out leaves this Mac at the login
-            screen with nobody signed in.
+            screen with nobody signed in — your account stays remembered
+            and preselected on this device.
           </p>
           <button
             type="button"
