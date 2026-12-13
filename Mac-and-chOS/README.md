@@ -28,8 +28,11 @@ account with its email prefilled — password still asked. A new
 device starts signed out. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, a macOS-style Control Center that
-actually works (Wi-Fi, Bluetooth with real Web Bluetooth pairing
-where the browser supports it, AirDrop, Focus, Screen Mirroring,
+actually works (Wi-Fi network switching with a macOS-style network
+list and password prompt, Bluetooth showing your already-paired
+devices like the real menu — read from your Mac in this standalone
+copy, real Web Bluetooth pairing where the browser supports it —
+AirDrop, Focus, Screen Mirroring,
 brightness, volume, real battery — all mirrored in System Settings
 with shared per-account state), Notification Center,
 Mission Control, Siri (Call and Link Raven tabs — Link Raven is the
@@ -63,7 +66,11 @@ runs on your own Mac, its local server scans your Applications folders
 (`/Applications`, `~/Applications`, `/System/Applications`) and the
 apps screen, Finder Applications, and Spotlight auto-reflect the apps
 actually on your computer — no typing, no import. Clicking a mirrored
-app can launch the real app. Messages and Mail can also send through
+app can launch the real app. Bluetooth lists this Mac's already-paired
+devices (connect/disconnect/forget and radio power use blueutil if
+installed: `brew install blueutil`), and Wi-Fi lists and joins this
+Mac's real networks (passwords are used once and never stored).
+Messages and Mail can also send through
 the real Messages/Mail apps on your Mac (each send needs your click;
 macOS may ask for Automation permission the first time). The server
 listens on 127.0.0.1 only.

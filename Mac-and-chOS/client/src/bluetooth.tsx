@@ -1,103 +1,342 @@
-// Shared Bluetooth device list for Control Center and System
-// Settings > Bluetooth — same live state, same persisted paired list
-// (per account, in settings). Pairing uses the real Web Bluetooth
-// picker; where the browser can't, it says why. No fake devices.
+// Shared Bluetooth device list for the menu-bar Bluetooth menu,
+// Control Center, and System Settings > Bluetooth — same live state,
+// same persisted paired list
+// (per account, in settings), like the real macOS Bluetooth menu:
+// type icon, name, connected state, battery, Connect/Disconnect/
+// Forget.
+//
+// Sources, in order: the standalone local-server bridge (the Mac's
+// already-paired devices), navigator.bluetooth.getDevices()
+// (previously granted in this browser), and devices paired through
+// Mac-and-chOS persisted per account. The paired list always shows,
+// even where the browser radio is unavailable — that state is a
+// note under the list, not a dead end. No fake devices, and no
+// device names are hardcoded: everything listed came from one of
+// those sources.
 
-import { useCallback, useEffect, useState } from "react";
-import { Bluetooth } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+Bluetooth,
+Camera,
+Ear,
+Gamepad2,
+Headphones,
+Keyboard,
+Laptop,
+Mouse,
+Printer,
+RefreshCw,
+Smartphone,
+Speaker,
+Tablet,
+Trash2,
+Tv,
+Watch,
+} from "lucide-react";
 import type { OS } from "./os";
 import {
 bluetoothAvailability,
+bluetoothBridgeAction,
 bluetoothConnected,
+bluetoothDeviceKind,
 bluetoothLive,
+bluetoothPowerBridge,
 connectBluetoothDevice,
 disconnectBluetoothDevice,
+fetchBluetoothBridge,
 forgetBluetoothDevice,
+isLocalStandalone,
 onBluetoothChange,
 pairBluetoothDevice,
 restoreBluetoothDevices,
+type BridgeBluetoothState,
 type BtAvailability,
 type BtConnectionInfo,
+type BtDeviceKind,
 } from "./devices";
 
 export interface PairedDevice {
   id: string;
   name: string;
+  kind: BtDeviceKind;
+  /** mac = standalone bridge scan, browser = Web Bluetooth grant,
+   * remembered = paired through Mac-and-chOS earlier. */
+  source: "mac" | "browser" | "remembered";
+  address?: string;
+  battery?: number | null;
+  /** Live connected state (bridge/GATT); never persisted. */
+  connected?: boolean;
 }
+
+const KINDS: BtDeviceKind[] = [
+  "speaker", "headphones", "earbuds", "mouse", "controller",
+  "keyboard", "watch", "phone", "computer", "tablet", "tv",
+  "printer", "camera", "generic",
+];
 
 export function loadPairedDevices(os: OS): PairedDevice[] {
   try {
     const raw = os.settings["btDevices.v1"];
     if (raw) {
-      const parsed = JSON.parse(raw) as PairedDevice[];
+      const parsed = JSON.parse(raw) as Array<Partial<PairedDevice>>;
       if (Array.isArray(parsed)) {
-        return parsed.filter((d) => d && typeof d.id === "string");
+        return parsed
+          .filter(
+            (d) =>
+              d && typeof d.id === "string" && typeof d.name === "string" && d.name,
+          )
+          .map((d) => ({
+            id: d.id as string,
+            name: d.name as string,
+            kind:
+              d.kind && KINDS.includes(d.kind)
+                ? d.kind
+                : bluetoothDeviceKind(d.name as string),
+            source:
+              d.source === "mac" || d.source === "browser"
+                ? d.source
+                : "remembered",
+            address: typeof d.address === "string" ? d.address : undefined,
+            battery: typeof d.battery === "number" ? d.battery : null,
+          }));
       }
     }
   } catch {
     /* fall through to legacy */
   }
   const legacy = os.settings["btDevice"];
-  return legacy ? [{ id: `legacy:${legacy}`, name: legacy }] : [];
+  return legacy
+    ? [
+        {
+          id: `legacy:${legacy}`,
+          name: legacy,
+          kind: bluetoothDeviceKind(legacy),
+          source: "remembered" as const,
+          battery: null,
+        },
+      ]
+    : [];
 }
+
+/** The connected device's name for the Control Center tile/menu bar. */
+export function connectedBluetoothName(os: OS): string {
+  return os.settings["btConnectedName"] ?? "";
+}
+
+/**
+ * Turn Bluetooth on/off everywhere at once: the shared per-account
+ * setting, plus the Mac's real radio in standalone mode.
+ */
+export async function setBluetoothPower(
+  os: OS,
+  on: boolean,
+): Promise<{ ok: boolean; error?: string }> {
+  os.setSetting("bluetooth", on ? "on" : "off");
+  if (!isLocalStandalone()) return { ok: true };
+  const res = await bluetoothPowerBridge(on);
+  if (!res.ok && res.error !== "not-standalone") {
+    // The bridge may not implement power yet; the desktop switch
+    // still flips and the device list reports the Mac's real state.
+    return { ok: false, error: res.error };
+  }
+  return { ok: true };
+}
+
+function kindIcon(kind: BtDeviceKind, size = 16) {
+  switch (kind) {
+    case "speaker":
+      return <Speaker size={size} />;
+    case "headphones":
+      return <Headphones size={size} />;
+    case "earbuds":
+      return <Ear size={size} />;
+    case "mouse":
+      return <Mouse size={size} />;
+    case "controller":
+      return <Gamepad2 size={size} />;
+    case "keyboard":
+      return <Keyboard size={size} />;
+    case "watch":
+      return <Watch size={size} />;
+    case "phone":
+      return <Smartphone size={size} />;
+    case "computer":
+      return <Laptop size={size} />;
+    case "tablet":
+      return <Tablet size={size} />;
+    case "tv":
+      return <Tv size={size} />;
+    case "printer":
+      return <Printer size={size} />;
+    case "camera":
+      return <Camera size={size} />;
+    default:
+      return <Bluetooth size={size} />;
+  }
+}
+
+const normName = (name: string) => name.trim().toLowerCase();
+
+/**
+ * Merge one incoming device into the list. Exact id/address matches
+ * always merge; a name match merges only when it is unambiguous, so
+ * two genuinely distinct devices that share a name (two controllers,
+ * two mice) both stay listed, like the real menu.
+ */
+function mergeDevice(list: PairedDevice[], incoming: PairedDevice): PairedDevice[] {
+  const exact = list.findIndex(
+    (d) =>
+      d.id === incoming.id ||
+      (incoming.address && d.address && d.address === incoming.address),
+  );
+  const nameMatches = list
+    .map((d, i) => (normName(d.name) === normName(incoming.name) ? i : -1))
+    .filter((i) => i >= 0);
+  const idx = exact >= 0 ? exact : nameMatches.length === 1 ? nameMatches[0]! : -1;
+  if (idx < 0) return [...list, incoming];
+  const prev = list[idx]!;
+  const next = [...list];
+  next[idx] = {
+    ...prev,
+    ...incoming,
+    // Keep the browser-grant id when we have one: GATT connect and
+    // getDevices key off it.
+    id: prev.source === "browser" ? prev.id : incoming.id,
+    kind: incoming.kind !== "generic" ? incoming.kind : prev.kind,
+    battery: incoming.battery ?? prev.battery ?? null,
+    address: incoming.address ?? prev.address,
+    connected: incoming.connected ?? prev.connected,
+  };
+  return next;
+}
+
+const sortDevices = (list: PairedDevice[]) =>
+  [...list].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
 
 export function BluetoothDevices({
   os,
   variant,
 }: {
   os: OS;
-  variant: "panel" | "settings";
+  variant: "panel" | "settings" | "menu";
 }) {
   const on = (os.settings["bluetooth"] ?? "on") === "on";
   const [availability, setAvailability] = useState<BtAvailability | null>(null);
+  const [bridge, setBridge] = useState<BridgeBluetoothState | null>(null);
   const [devices, setDevices] = useState<PairedDevice[]>(() =>
-    loadPairedDevices(os),
+    sortDevices(loadPairedDevices(os)),
   );
   const [info, setInfo] = useState<Record<string, BtConnectionInfo>>({});
   const [busy, setBusy] = useState("");
+  const [loading, setLoading] = useState(true);
   const [note, setNote] = useState("");
+  const [confirming, setConfirming] = useState("");
+  const [showPairHelp, setShowPairHelp] = useState(false);
   const [, setTick] = useState(0);
+  const osRef = useRef(os);
+  osRef.current = os;
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
 
-  const save = useCallback(
-    (next: PairedDevice[]) => {
-      setDevices(next);
-      os.setSetting("btDevices.v1", JSON.stringify(next));
-      os.setSetting("btDevice", next[0]?.name ?? "");
-    },
-    [os],
-  );
-
-  useEffect(() => {
-    void bluetoothAvailability().then(setAvailability);
-    void restoreBluetoothDevices().then((restored) => {
-      if (restored.length === 0) return;
-      setDevices((prev) => {
-        const merged = [...prev];
-        for (const d of restored) {
-          if (!merged.some((m) => m.id === d.id)) merged.push(d);
-        }
-        return merged;
-      });
-    });
-    return onBluetoothChange(() => setTick((t) => t + 1));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const persist = useCallback((next: PairedDevice[]) => {
+    const sorted = sortDevices(next);
+    setDevices(sorted);
+    const stored = sorted.map(({ connected: _connected, ...rest }) => rest);
+    const raw = JSON.stringify(stored);
+    if (osRef.current.settings["btDevices.v1"] !== raw) {
+      osRef.current.setSetting("btDevices.v1", raw);
+    }
+    const connectedName =
+      sorted.find((d) => d.connected || bluetoothConnected(d.id))?.name ?? "";
+    if (osRef.current.settings["btConnectedName"] !== connectedName) {
+      osRef.current.setSetting("btConnectedName", connectedName);
+    }
+    const legacy = connectedName || sorted[0]?.name || "";
+    if (osRef.current.settings["btDevice"] !== legacy) {
+      osRef.current.setSetting("btDevice", legacy);
+    }
   }, []);
 
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [avail, bridgeState, restored] = await Promise.all([
+        bluetoothAvailability(),
+        fetchBluetoothBridge(),
+        restoreBluetoothDevices(),
+      ]);
+      setAvailability(avail);
+      setBridge(bridgeState);
+      const remembered = loadPairedDevices(osRef.current);
+      let merged: PairedDevice[];
+      if (bridgeState) {
+        // The Mac's paired list is authoritative for Mac devices;
+        // browser-granted/remembered ones merge in beside it.
+        merged = bridgeState.devices.map((d) => ({
+          id: d.id,
+          name: d.name,
+          kind: d.kind,
+          source: "mac" as const,
+          address: d.address || undefined,
+          battery: d.battery,
+          connected: d.connected,
+        }));
+        for (const d of remembered) {
+          if (d.source !== "mac") merged = mergeDevice(merged, d);
+        }
+      } else {
+        merged = remembered.map((d) => ({ ...d, connected: undefined }));
+      }
+      for (const d of restored) {
+        merged = mergeDevice(merged, {
+          id: d.id,
+          name: d.name,
+          kind: d.kind,
+          source: "browser",
+          battery: null,
+          connected: bluetoothConnected(d.id),
+        });
+      }
+      persist(merged);
+    } finally {
+      setLoading(false);
+    }
+  }, [persist]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 12000);
+    const off = onBluetoothChange(() => setTick((t) => t + 1));
+    return () => {
+      window.clearInterval(timer);
+      off();
+    };
+  }, [refresh]);
+
   const pair = async () => {
+    if (!availability?.supported) {
+      setShowPairHelp((v) => !v);
+      return;
+    }
     setBusy("pair");
     setNote("");
     try {
       const device = await pairBluetoothDevice();
-      const next = devices.some((d) => d.id === device.id)
-        ? devices
-        : [...devices, device];
-      save(next);
+      persist(
+        mergeDevice(devicesRef.current, {
+          ...device,
+          source: "browser",
+          battery: null,
+        }),
+      );
       setNote(`Paired with ${device.name}. Tap Connect to link it.`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
       setNote(
         msg === "unsupported"
-          ? "Web Bluetooth isn't available in this browser."
+          ? "Web Bluetooth isn't available in this browser. Pair in your real system settings instead."
           : "No device chosen — pairing was cancelled, blocked, or no device was in range. Make sure the device is in pairing mode.",
       );
     } finally {
@@ -109,14 +348,65 @@ export function BluetoothDevices({
     setBusy(device.id);
     setNote("");
     try {
-      const result = await connectBluetoothDevice(device.id);
-      setInfo((prev) => ({ ...prev, [device.id]: result }));
-      setNote(`Connected to ${device.name}.`);
+      if (device.source === "mac" && bridge) {
+        const res = await bluetoothBridgeAction("connect", device);
+        if (!res.ok) {
+          setNote(
+            res.error ??
+              `Couldn't connect to ${device.name} from here — try the Bluetooth menu on your Mac.`,
+          );
+          return;
+        }
+        persist(
+          devicesRef.current.map((d) =>
+            d.id === device.id ? { ...d, connected: true } : d,
+          ),
+        );
+        setNote(`Connected to ${device.name}.`);
+        window.setTimeout(() => void refresh(), 800);
+        return;
+      }
+      if (bluetoothLive(device.id)) {
+        const result = await connectBluetoothDevice(device.id);
+        setInfo((prev) => ({ ...prev, [device.id]: result }));
+        persist(
+          devicesRef.current.map((d) =>
+            d.id === device.id
+              ? { ...d, connected: true, battery: result.battery ?? d.battery }
+              : d,
+          ),
+        );
+        setNote(`Connected to ${device.name}.`);
+        return;
+      }
+      if (availability?.supported) {
+        // Paired earlier but this browser session can't reach it yet:
+        // the picker re-grants it, then we connect for real.
+        const picked = await pairBluetoothDevice();
+        const merged = mergeDevice(devicesRef.current, {
+          ...picked,
+          source: "browser",
+          battery: null,
+        });
+        persist(merged);
+        const result = await connectBluetoothDevice(picked.id);
+        setInfo((prev) => ({ ...prev, [picked.id]: result }));
+        persist(
+          merged.map((d) =>
+            d.id === picked.id
+              ? { ...d, connected: true, battery: result.battery ?? d.battery }
+              : d,
+          ),
+        );
+        setNote(`Connected to ${picked.name}.`);
+        return;
+      }
+      setNote(
+        `${device.name} is paired, but this browser can't reach Bluetooth devices. Open the standalone Mac-and-chOS on your Mac to connect it, or connect from your Mac's Bluetooth menu.`,
+      );
     } catch {
       setNote(
-        bluetoothLive(device.id)
-          ? `Couldn't connect to ${device.name} — it may be out of range or busy with another device.`
-          : `${device.name} was paired in an earlier session. Pair it again so this browser can reach it.`,
+        `Couldn't connect to ${device.name} — it may be out of range, off, or busy with another device.`,
       );
     } finally {
       setBusy("");
@@ -124,42 +414,137 @@ export function BluetoothDevices({
     }
   };
 
-  const dim = variant === "panel" ? "opacity-70" : "text-[var(--win-dim)]";
-  const btn =
-    variant === "panel"
-      ? "rounded-full bg-white/20 px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-white/30 active:scale-95 disabled:opacity-50"
-      : "mac-btn px-3 py-1 text-[12.5px] font-medium disabled:opacity-50";
+  const disconnect = async (device: PairedDevice) => {
+    setBusy(device.id);
+    setNote("");
+    try {
+      if (device.source === "mac" && bridge) {
+        const res = await bluetoothBridgeAction("disconnect", device);
+        if (!res.ok) {
+          setNote(
+            res.error ??
+              `Couldn't disconnect ${device.name} from here — try the Bluetooth menu on your Mac.`,
+          );
+          return;
+        }
+        window.setTimeout(() => void refresh(), 800);
+      } else {
+        disconnectBluetoothDevice(device.id);
+      }
+      persist(
+        devicesRef.current.map((d) =>
+          d.id === device.id ? { ...d, connected: false } : d,
+        ),
+      );
+      setNote(`Disconnected from ${device.name}.`);
+    } finally {
+      setBusy("");
+      setTick((t) => t + 1);
+    }
+  };
 
-  if (!on) {
-    return (
-      <p className={`text-[12.5px] leading-snug ${dim}`}>
-        Bluetooth is off. Turn it on to pair and connect devices.
-      </p>
-    );
-  }
+  const forget = async (device: PairedDevice) => {
+    setBusy(device.id);
+    setNote("");
+    try {
+      if (device.source === "mac" && bridge) {
+        const res = await bluetoothBridgeAction("forget", device);
+        if (!res.ok) {
+          setNote(
+            res.error ??
+              `Couldn't forget ${device.name} on this Mac — forget it in your Mac's Bluetooth settings.`,
+          );
+          return;
+        }
+      }
+      forgetBluetoothDevice(device.id);
+      persist(devicesRef.current.filter((d) => d.id !== device.id));
+      setConfirming("");
+      setNote(`Forgot ${device.name}.`);
+      if (bridge) window.setTimeout(() => void refresh(), 800);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const dim = variant === "settings" ? "text-[var(--win-dim)]" : "opacity-70";
+  const btn =
+    variant === "settings"
+      ? "mac-btn shrink-0 px-3 py-1 text-[12.5px] font-medium disabled:opacity-50"
+      : "shrink-0 rounded-full bg-black/8 px-3 py-1 text-[12px] font-semibold transition hover:bg-black/14 active:scale-95 disabled:opacity-50 dark:bg-white/16 dark:hover:bg-white/24";
+  const radioNote =
+    !bridge && availability && availability.reason ? availability.reason : "";
+  const macPowerNote =
+    bridge && bridge.powered === false
+      ? "Bluetooth is off on this Mac — turn it on to connect devices."
+      : "";
 
   return (
     <div>
-      {availability && !availability.supported && (
-        <p className={`text-[12.5px] leading-snug ${dim}`}>{availability.reason}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className={`text-[12px] font-medium ${dim}`}>
+          {variant === "menu"
+            ? "Devices"
+            : bridge
+              ? "Paired on this Mac"
+              : devices.length > 0
+                ? `${devices.length} paired device${devices.length === 1 ? "" : "s"}`
+                : "Devices"}
+        </p>
+        <button
+          type="button"
+          aria-label="Refresh Bluetooth devices"
+          disabled={loading}
+          onClick={() => void refresh()}
+          className={`${btn} flex items-center gap-1.5`}
+        >
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+          Refresh
+        </button>
+      </div>
+
+      {!on && (
+        <p className={`mt-1.5 text-[12.5px] leading-snug ${dim}`}>
+          Bluetooth is off. Your paired devices stay listed here — turn
+          Bluetooth on to connect them.
+        </p>
       )}
-      {availability?.supported && availability.available === false && (
-        <p className={`text-[12.5px] leading-snug ${dim}`}>{availability.reason}</p>
+      {macPowerNote && (
+        <p className={`mt-1.5 text-[12.5px] leading-snug ${dim}`}>{macPowerNote}</p>
       )}
 
-      {devices.length === 0 ? (
-        <p className={`mt-1 text-[12.5px] leading-snug ${dim}`}>
+      {loading && devices.length === 0 ? (
+        <p className={`mt-2 text-[12.5px] leading-snug ${dim}`}>
+          Looking for paired devices…
+        </p>
+      ) : devices.length === 0 ? (
+        <p className={`mt-2 text-[12.5px] leading-snug ${dim}`}>
           No paired devices yet.
           {availability?.supported
             ? " Put a device in pairing mode, then pair it here."
-            : ""}
+            : " Devices you pair on your Mac show here in the standalone app."}
         </p>
       ) : (
-        <ul className="mt-1 flex flex-col">
+        <ul
+          className={`mt-1 flex flex-col ${on ? "" : "opacity-55"}`}
+          aria-label="Paired Bluetooth devices"
+        >
           {devices.map((device) => {
-            const connected = bluetoothConnected(device.id);
-            const live = bluetoothLive(device.id);
+            const connected =
+              Boolean(device.connected) || bluetoothConnected(device.id);
             const detail = info[device.id];
+            const battery = detail?.battery ?? device.battery;
+            const status = connected
+              ? `Connected${
+                  battery !== null && battery !== undefined
+                    ? ` · Battery ${battery}%`
+                    : ""
+                }${
+                  detail?.services.length
+                    ? ` · ${detail.services.join(", ")}`
+                    : ""
+                }`
+              : "Not connected";
             return (
               <li
                 key={device.id}
@@ -175,76 +560,132 @@ export function BluetoothDevices({
                     connected ? "bg-[#0a84ff]" : "bg-[#8e8e93]"
                   }`}
                 >
-                  <Bluetooth size={15} />
+                  {kindIcon(device.kind)}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-semibold leading-tight">
+                  <span
+                    className={`block truncate text-[13px] font-semibold leading-tight ${
+                      connected ? "" : dim
+                    }`}
+                  >
                     {device.name}
                   </span>
-                  <span className={`block truncate text-[11.5px] leading-tight ${dim}`}>
-                    {connected
-                      ? `Connected${
-                          detail?.battery !== null && detail?.battery !== undefined
-                            ? ` · Battery ${detail.battery}%`
-                            : ""
-                        }${
-                          detail?.services.length
-                            ? ` · ${detail.services.join(", ")}`
-                            : ""
-                        }`
-                      : live
-                        ? "Paired · not connected"
-                        : "Paired earlier · pair again to connect"}
+                  <span
+                    className={`block truncate text-[11.5px] leading-tight ${dim}`}
+                  >
+                    {status}
                   </span>
                 </span>
-                {connected ? (
-                  <button
-                    type="button"
-                    aria-label={`Disconnect ${device.name}`}
-                    onClick={() => disconnectBluetoothDevice(device.id)}
-                    className={btn}
-                  >
-                    Disconnect
-                  </button>
+                {confirming === device.id ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`Confirm forget ${device.name}`}
+                      disabled={busy === device.id}
+                      onClick={() => void forget(device)}
+                      className={`${btn} !bg-[#ff453a] !text-white`}
+                    >
+                      Forget?
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Keep ${device.name}`}
+                      onClick={() => setConfirming("")}
+                      className={btn}
+                    >
+                      Cancel
+                    </button>
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    aria-label={`Connect ${device.name}`}
-                    disabled={busy === device.id}
-                    onClick={() => void connect(device)}
-                    className={btn}
-                  >
-                    {busy === device.id ? "Connecting…" : "Connect"}
-                  </button>
+                  <>
+                    {connected ? (
+                      <button
+                        type="button"
+                        aria-label={`Disconnect ${device.name}`}
+                        disabled={!on || busy === device.id}
+                        onClick={() => void disconnect(device)}
+                        className={btn}
+                      >
+                        {busy === device.id ? "Working…" : "Disconnect"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Connect ${device.name}`}
+                        disabled={!on || busy === device.id}
+                        onClick={() => void connect(device)}
+                        className={btn}
+                      >
+                        {busy === device.id ? "Connecting…" : "Connect"}
+                      </button>
+                    )}
+                    {variant === "settings" ? (
+                      <button
+                        type="button"
+                        aria-label={`Forget ${device.name}`}
+                        disabled={busy === device.id}
+                        onClick={() => setConfirming(device.id)}
+                        className={btn}
+                      >
+                        Forget
+                      </button>
+                    ) : variant === "panel" ? (
+                      <button
+                        type="button"
+                        aria-label={`Forget ${device.name}`}
+                        title={`Forget ${device.name}`}
+                        disabled={busy === device.id}
+                        onClick={() => setConfirming(device.id)}
+                        className={`${btn} !px-2`}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    ) : null}
+                  </>
                 )}
-                <button
-                  type="button"
-                  aria-label={`Forget ${device.name}`}
-                  onClick={() => {
-                    forgetBluetoothDevice(device.id);
-                    save(devices.filter((d) => d.id !== device.id));
-                  }}
-                  className={btn}
-                >
-                  Forget
-                </button>
               </li>
             );
           })}
         </ul>
       )}
 
-      {availability?.supported && (
+      {radioNote && devices.length > 0 && (
+        <p className={`mt-1.5 text-[12px] leading-snug ${dim}`}>{radioNote}</p>
+      )}
+      {radioNote && devices.length === 0 && (
+        <p className={`mt-1.5 text-[12px] leading-snug ${dim}`}>{radioNote}</p>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <button
           type="button"
           aria-label="Pair a Bluetooth device"
-          disabled={busy === "pair"}
+          aria-expanded={availability?.supported ? undefined : showPairHelp}
+          disabled={busy === "pair" || !on}
           onClick={() => void pair()}
-          className={`${btn} mt-2.5 flex items-center gap-1.5`}
+          className={`${btn} flex items-center gap-1.5`}
         >
           <Bluetooth size={14} />
           {busy === "pair" ? "Looking for devices…" : "Pair a device…"}
         </button>
+        {variant === "panel" && (
+          <button
+            type="button"
+            aria-label="Open Bluetooth Settings"
+            onClick={() => os.openApp("settings", { pane: "bluetooth" })}
+            className={btn}
+          >
+            Bluetooth Settings…
+          </button>
+        )}
+      </div>
+      {showPairHelp && !availability?.supported && (
+        <p className={`mt-2 text-[12px] leading-snug ${dim}`}>
+          This browser can't pair Bluetooth devices. Pair the device in
+          your Mac's System Settings &gt; Bluetooth, then open the
+          standalone Mac-and-chOS on your Mac — it will show in this
+          list as already paired. Tap Refresh after pairing.
+        </p>
       )}
       {note && (
         <p role="status" className={`mt-2 text-[12px] leading-snug ${dim}`}>

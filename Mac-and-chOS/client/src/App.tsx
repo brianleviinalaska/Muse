@@ -69,7 +69,12 @@ import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
 import { SafariApp } from "./safari";
 import { SpotifyApp } from "./spotify";
 import { MuseApp, RavenCall } from "./muse";
-import { BluetoothDevices, loadPairedDevices } from "./bluetooth";
+import {
+BluetoothDevices,
+connectedBluetoothName,
+setBluetoothPower,
+} from "./bluetooth";
+import { WifiNetworks, currentWifiNetwork, setWifiPower } from "./wifi";
 import {
 getMirrorStream,
 mirrorActive,
@@ -272,6 +277,8 @@ export function App() {
     | "notifications"
     | "mission"
     | "siri"
+    | "bluetooth"
+    | "wifi"
     | null
   >(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -1264,6 +1271,19 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [phase, activeWinId, closeWin, minimizeWin, forceQuitOpen]);
 
+  // Menu-bar status menus (Bluetooth / Wi-Fi) close on any press
+  // outside their icon + panel, like real macOS menus. Esc is handled
+  // by the keyboard effect above.
+  useEffect(() => {
+    if (overlay !== "bluetooth" && overlay !== "wifi") return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest("[data-status-menu-root]")) setOverlay(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [overlay]);
+
   const powerAction = (action: "sleep" | "restart" | "shutdown" | "lock" | "logout") => {
     setOpenMenu(null);
     setOverlay(null);
@@ -1469,7 +1489,13 @@ export function App() {
               setOpenMenu(null);
               setDesktopMenu(null);
               setSelectedDesktop(null);
-              if (overlay === "control" || overlay === "notifications") setOverlay(null);
+              if (
+                overlay === "control" ||
+                overlay === "notifications" ||
+                overlay === "bluetooth" ||
+                overlay === "wifi"
+              )
+                setOverlay(null);
             }}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -1529,12 +1555,15 @@ export function App() {
 
           {/* Menu bar */}
           <MenuBar
+            os={liveOs}
             dark={dark}
             activeApp={activeApp}
             now={now}
             battery={battery}
             wifiOn={(settings["wifi"] ?? "on") === "on"}
+            wifiNetwork={settings["wifiNetwork"] ?? "HomeNetwork"}
             bluetoothOn={(settings["bluetooth"] ?? "on") === "on"}
+            bluetoothName={settings["btConnectedName"] ?? ""}
             focusOn={(settings["focus"] ?? "off") === "on"}
             clock24={(settings["clock24"] ?? "off") === "on"}
             showWifi={(settings["ccShowWifi"] ?? "on") === "on"}
@@ -1546,9 +1575,25 @@ export function App() {
             setOpenMenu={setOpenMenu}
             isFullscreen={isFullscreen}
             onToggleFullscreen={toggleFullscreen}
+            statusMenu={
+              overlay === "bluetooth" || overlay === "wifi" ? overlay : null
+            }
+            controlOpen={overlay === "control"}
+            onBluetooth={() => {
+              setOpenMenu(null);
+              setOverlay(overlay === "bluetooth" ? null : "bluetooth");
+            }}
+            onWifi={() => {
+              setOpenMenu(null);
+              setOverlay(overlay === "wifi" ? null : "wifi");
+            }}
+            onOpenSettings={(pane) => openApp("settings", { pane })}
             onSpotlight={() => setOverlay(overlay === "spotlight" ? null : "spotlight")}
             onSiri={() => setOverlay(overlay === "siri" ? null : "siri")}
-            onControl={() => setOverlay(overlay === "control" ? null : "control")}
+            onControl={() => {
+              setOpenMenu(null);
+              setOverlay(overlay === "control" ? null : "control");
+            }}
             onNotifications={() => setOverlay(overlay === "notifications" ? null : "notifications")}
             menuItems={(name) =>
               buildMenuItems(name, {
@@ -3157,7 +3202,7 @@ function buildMenuItems(
     zoomWin: (id: number) => void;
     openApp: (app: AppId, opts?: { path?: string; pane?: string; forceNew?: boolean }) => void;
     powerAction: (a: "sleep" | "restart" | "shutdown" | "lock" | "logout") => void;
-    setOverlay: (o: "spotlight" | "launchpad" | "control" | "notifications" | "mission" | "siri" | null) => void;
+    setOverlay: (o: "spotlight" | "launchpad" | "control" | "notifications" | "mission" | "siri" | "bluetooth" | "wifi" | null) => void;
     notify: (t: string, b: string) => void;
     isFullscreen: boolean;
     toggleFullscreen: () => void;
@@ -3277,13 +3322,160 @@ function ControlCenterGlyph() {
   );
 }
 
+// Menu-bar status menus, like real macOS: the Bluetooth icon opens
+// the Bluetooth menu (paired devices, on/off, Bluetooth Settings…),
+// the Wi-Fi icon opens the Wi-Fi menu (current + other networks,
+// on/off, Wi-Fi Settings…), and only the toggles icon opens Control
+// Center. Both menus read/write the same live shared state as
+// Control Center and System Settings (os.settings via the shared
+// BluetoothDevices / WifiNetworks lists).
+function StatusPowerSwitch({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative h-[27px] w-[47px] shrink-0 rounded-full shadow-[inset_0_1px_3px_rgba(0,0,0,0.18)] transition-colors duration-200 ${
+        checked ? "bg-[#34c759]" : "bg-black/25 dark:bg-white/25"
+      }`}
+    >
+      <span
+        className="absolute top-[2px] h-[23px] w-[23px] rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.28)] transition-all duration-200"
+        style={{ left: checked ? 22 : 2 }}
+      />
+    </button>
+  );
+}
+
+function StatusMenuShell({
+  label,
+  mobileClass,
+  children,
+}: {
+  label: string;
+  mobileClass: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="menu"
+      aria-label={label}
+      className={`mac-menu fixed z-[220] max-h-[calc(100dvh-96px)] w-[min(332px,94vw)] overflow-y-auto p-2 text-left text-[13px] sm:absolute sm:right-0 sm:top-[32px] ${mobileClass}`}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
+}
+
+function BluetoothStatusMenu({
+  os,
+  mobileClass,
+  onOpenSettings,
+}: {
+  os: OS;
+  mobileClass: string;
+  onOpenSettings: (pane: string) => void;
+}) {
+  const on = (os.settings["bluetooth"] ?? "on") === "on";
+  const [powerNote, setPowerNote] = useState("");
+  return (
+    <StatusMenuShell label="Bluetooth menu" mobileClass={mobileClass}>
+      <div className="flex items-center gap-3 px-2.5 py-1.5">
+        <p className="text-[14px] font-semibold">Bluetooth</p>
+        <span className="flex-1" />
+        <StatusPowerSwitch
+          label="Bluetooth"
+          checked={on}
+          onChange={(next) => {
+            setPowerNote("");
+            void setBluetoothPower(os, next).then((res) => {
+              if (!res.ok) setPowerNote(res.error ?? "");
+            });
+          }}
+        />
+      </div>
+      <div className="mx-2.5 my-1 h-px bg-black/10 dark:bg-white/15" />
+      <div className="px-2.5 pb-1">
+        <BluetoothDevices os={os} variant="menu" />
+        {powerNote && (
+          <p role="status" className="mt-2 text-[12px] leading-snug opacity-70">
+            {powerNote}
+          </p>
+        )}
+      </div>
+      <div className="mx-2.5 my-1 h-px bg-black/10 dark:bg-white/15" />
+      <MenuItem
+        label="Bluetooth Settings…"
+        onClick={() => onOpenSettings("bluetooth")}
+      />
+    </StatusMenuShell>
+  );
+}
+
+function WifiStatusMenu({
+  os,
+  mobileClass,
+  onOpenSettings,
+}: {
+  os: OS;
+  mobileClass: string;
+  onOpenSettings: (pane: string) => void;
+}) {
+  const on = (os.settings["wifi"] ?? "on") === "on";
+  const [powerNote, setPowerNote] = useState("");
+  return (
+    <StatusMenuShell label="Wi-Fi menu" mobileClass={mobileClass}>
+      <div className="flex items-center gap-3 px-2.5 py-1.5">
+        <p className="text-[14px] font-semibold">Wi-Fi</p>
+        <span className="flex-1" />
+        <StatusPowerSwitch
+          label="Wi-Fi"
+          checked={on}
+          onChange={(next) => {
+            setPowerNote("");
+            void setWifiPower(os, next).then((res) => {
+              if (!res.ok) setPowerNote(res.error ?? "");
+            });
+          }}
+        />
+      </div>
+      <div className="mx-2.5 my-1 h-px bg-black/10 dark:bg-white/15" />
+      <div className="px-2.5 pb-1">
+        <WifiNetworks os={os} variant="menu" />
+        {powerNote && (
+          <p role="status" className="mt-2 text-[12px] leading-snug opacity-70">
+            {powerNote}
+          </p>
+        )}
+      </div>
+      <div className="mx-2.5 my-1 h-px bg-black/10 dark:bg-white/15" />
+      <MenuItem label="Wi-Fi Settings…" onClick={() => onOpenSettings("wifi")} />
+    </StatusMenuShell>
+  );
+}
+
 function MenuBar({
+  os,
   dark,
   activeApp,
   now,
   battery,
   wifiOn,
+  wifiNetwork,
   bluetoothOn,
+  bluetoothName,
   focusOn,
   clock24,
   showWifi,
@@ -3295,18 +3487,26 @@ function MenuBar({
   setOpenMenu,
   isFullscreen,
   onToggleFullscreen,
+  statusMenu,
+  controlOpen,
+  onBluetooth,
+  onWifi,
+  onOpenSettings,
   onSpotlight,
   onSiri,
   onControl,
   onNotifications,
   menuItems,
 }: {
+  os: OS;
   dark: boolean;
   activeApp: AppId;
   now: Date;
   battery: { level: number; charging: boolean } | null;
   wifiOn: boolean;
+  wifiNetwork: string;
   bluetoothOn: boolean;
+  bluetoothName: string;
   focusOn: boolean;
   clock24: boolean;
   showWifi: boolean;
@@ -3318,6 +3518,11 @@ function MenuBar({
   setOpenMenu: (m: string | null) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  statusMenu: "bluetooth" | "wifi" | null;
+  controlOpen: boolean;
+  onBluetooth: () => void;
+  onWifi: () => void;
+  onOpenSettings: (pane: string) => void;
   onSpotlight: () => void;
   onSiri: () => void;
   onControl: () => void;
@@ -3411,26 +3616,78 @@ function MenuBar({
         </button>
       )}
       {showBluetooth && (
-      <button
-        type="button"
-        aria-label={bluetoothOn ? "Bluetooth on — open Control Center" : "Bluetooth off — open Control Center"}
-        title={bluetoothOn ? "Bluetooth: On" : "Bluetooth: Off"}
-        onClick={(e) => { e.stopPropagation(); onControl(); }}
-        className={`hidden h-[26px] items-center rounded-[5px] px-1.5 sm:flex ${bluetoothOn ? "" : "opacity-45"} ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
-      >
-        <Bluetooth size={15} strokeWidth={2.1} />
-      </button>
+        <div className="relative hidden sm:block" data-status-menu-root="bluetooth">
+          <button
+            type="button"
+            aria-label={
+              bluetoothOn
+                ? bluetoothName
+                  ? `Bluetooth on, connected to ${bluetoothName} — Bluetooth menu`
+                  : "Bluetooth on — Bluetooth menu"
+                : "Bluetooth off — Bluetooth menu"
+            }
+            aria-haspopup="menu"
+            aria-expanded={statusMenu === "bluetooth"}
+            title={
+              bluetoothOn
+                ? bluetoothName
+                  ? `Bluetooth: ${bluetoothName}`
+                  : "Bluetooth: On"
+                : "Bluetooth: Off"
+            }
+            onClick={(e) => { e.stopPropagation(); onBluetooth(); }}
+            onMouseEnter={() => {
+              if (statusMenu && statusMenu !== "bluetooth") onBluetooth();
+            }}
+            className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${bluetoothOn ? "" : "opacity-45"} ${
+              statusMenu === "bluetooth"
+                ? dark ? "bg-white/28" : "bg-black/14"
+                : dark ? "hover:bg-white/14" : "hover:bg-black/8"
+            }`}
+          >
+            <Bluetooth size={15} strokeWidth={2.1} />
+          </button>
+          {statusMenu === "bluetooth" && (
+            <BluetoothStatusMenu
+              os={os}
+              mobileClass={isFullscreen ? "right-2.5 top-[37px]" : "right-[22px] top-[49px]"}
+              onOpenSettings={onOpenSettings}
+            />
+          )}
+        </div>
       )}
       {showWifi && (
-        <button
-          type="button"
-          aria-label={wifiOn ? "Wi-Fi on — open Control Center" : "Wi-Fi off — open Control Center"}
-          title={wifiOn ? "Wi-Fi: On" : "Wi-Fi: Off"}
-          onClick={(e) => { e.stopPropagation(); onControl(); }}
-          className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${wifiOn ? "" : "opacity-45"} ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
-        >
-          {wifiOn ? <Wifi size={16} strokeWidth={2.1} /> : <WifiOff size={16} strokeWidth={2.1} />}
-        </button>
+        <div className="relative" data-status-menu-root="wifi">
+          <button
+            type="button"
+            aria-label={
+              wifiOn
+                ? `Wi-Fi on, connected to ${wifiNetwork} — Wi-Fi menu`
+                : "Wi-Fi off — Wi-Fi menu"
+            }
+            aria-haspopup="menu"
+            aria-expanded={statusMenu === "wifi"}
+            title={wifiOn ? `Wi-Fi: ${wifiNetwork}` : "Wi-Fi: Off"}
+            onClick={(e) => { e.stopPropagation(); onWifi(); }}
+            onMouseEnter={() => {
+              if (statusMenu && statusMenu !== "wifi") onWifi();
+            }}
+            className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${wifiOn ? "" : "opacity-45"} ${
+              statusMenu === "wifi"
+                ? dark ? "bg-white/28" : "bg-black/14"
+                : dark ? "hover:bg-white/14" : "hover:bg-black/8"
+            }`}
+          >
+            {wifiOn ? <Wifi size={16} strokeWidth={2.1} /> : <WifiOff size={16} strokeWidth={2.1} />}
+          </button>
+          {statusMenu === "wifi" && (
+            <WifiStatusMenu
+              os={os}
+              mobileClass={isFullscreen ? "right-2.5 top-[37px]" : "right-[22px] top-[49px]"}
+              onOpenSettings={onOpenSettings}
+            />
+          )}
+        </div>
       )}
       <button
         type="button"
@@ -3452,12 +3709,18 @@ function MenuBar({
       <button
         type="button"
         aria-label="Control Center"
+        aria-haspopup="dialog"
+        aria-expanded={controlOpen}
         title="Control Center"
         onClick={(e) => {
           e.stopPropagation();
           onControl();
         }}
-        className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+        className={`flex h-[26px] items-center rounded-[5px] px-2 ${
+          controlOpen
+            ? dark ? "bg-white/28" : "bg-black/14"
+            : dark ? "hover:bg-white/14" : "hover:bg-black/8"
+        }`}
       >
         <ControlCenterGlyph />
       </button>
@@ -3899,7 +4162,10 @@ function ControlCenter({
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }) {
-  const [expanded, setExpanded] = useState<"bluetooth" | "mirror" | null>(null);
+  const [expanded, setExpanded] = useState<
+    "wifi" | "bluetooth" | "mirror" | null
+  >(null);
+  const [powerNote, setPowerNote] = useState("");
   const [mirrorOn, setMirrorOn] = useState(mirrorActive());
   const [mirrorNote, setMirrorNote] = useState("");
   const mirrorVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -3922,7 +4188,7 @@ function ControlCenter({
 
   const card =
     "rounded-[20px] bg-black/6 dark:bg-white/10 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.18)]";
-  const roundIcon = (on: boolean, color = "#0a84ff") =>
+  const roundIcon = (on: boolean, _color = "#0a84ff") =>
     `flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_2px_6px_rgba(0,0,0,0.22)] transition-colors ${
       on ? "" : "bg-[#8e8e93]"
     }`;
@@ -3937,11 +4203,13 @@ function ControlCenter({
     on: boolean,
     onClick: () => void,
     color = "#0a84ff",
+    expandedState?: boolean,
   ) => (
     <button
       type="button"
       aria-label={`${label}: ${sub}`}
       aria-pressed={on}
+      aria-expanded={expandedState}
       onClick={onClick}
       className="flex w-full items-center gap-2.5 rounded-[14px] px-2 py-[7px] text-left transition hover:bg-black/6 dark:hover:bg-white/10"
     >
@@ -3977,6 +4245,28 @@ function ControlCenter({
         <span className="block truncate text-[13px] font-semibold leading-tight">{label}</span>
         <span className="block truncate text-[11px] leading-tight opacity-60">{sub}</span>
       </span>
+    </button>
+  );
+
+  const powerSwitch = (
+    label: string,
+    checked: boolean,
+    onChange: (on: boolean) => void,
+  ) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative h-[27px] w-[47px] shrink-0 rounded-full shadow-[inset_0_1px_3px_rgba(0,0,0,0.18)] transition-colors duration-200 ${
+        checked ? "bg-[#34c759]" : "bg-black/25 dark:bg-white/25"
+      }`}
+    >
+      <span
+        className="absolute top-[2px] h-[23px] w-[23px] rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.28)] transition-all duration-200"
+        style={{ left: checked ? 22 : 2 }}
+      />
     </button>
   );
 
@@ -4017,27 +4307,42 @@ function ControlCenter({
           {connRow(
             "Wi-Fi",
             isOn("wifi") ? <Wifi size={17} /> : <WifiOff size={17} />,
-            isOn("wifi") ? (os.settings["wifiNetwork"] ?? "HomeNetwork") : "Off",
+            isOn("wifi") ? currentWifiNetwork(os) : "Off",
             isOn("wifi"),
-            () => toggle("wifi"),
+            () => {
+              setPowerNote("");
+              if (!isOn("wifi")) {
+                void setWifiPower(os, true).then((res) => {
+                  if (!res.ok) setPowerNote(res.error ?? "");
+                });
+                setExpanded("wifi");
+                return;
+              }
+              setExpanded(expanded === "wifi" ? null : "wifi");
+            },
+            "#0a84ff",
+            expanded === "wifi",
           )}
           {connRow(
             "Bluetooth",
             <Bluetooth size={17} />,
             isOn("bluetooth")
-              ? (loadPairedDevices(os)[0]?.name ?? "On")
+              ? connectedBluetoothName(os) || "On"
               : "Off",
             isOn("bluetooth"),
             () => {
-              // First tap while on expands the device list (like the
-              // real chevron); tapping again turns Bluetooth off.
-              if (isOn("bluetooth") && expanded !== "bluetooth") {
+              setPowerNote("");
+              if (!isOn("bluetooth")) {
+                void setBluetoothPower(os, true).then((res) => {
+                  if (!res.ok) setPowerNote(res.error ?? "");
+                });
                 setExpanded("bluetooth");
                 return;
               }
-              const nowOn = toggle("bluetooth");
-              setExpanded(nowOn ? "bluetooth" : null);
+              setExpanded(expanded === "bluetooth" ? null : "bluetooth");
             },
+            "#0a84ff",
+            expanded === "bluetooth",
           )}
           {connRow(
             "AirDrop",
@@ -4074,10 +4379,43 @@ function ControlCenter({
         </div>
       </div>
 
-      {expanded === "bluetooth" && isOn("bluetooth") && (
+      {expanded === "wifi" && (
         <div className={`${card} mt-2.5 px-3.5 py-3`}>
-          <p className="mb-1 text-[13px] font-semibold">Bluetooth</p>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <p className="text-[13px] font-semibold">Wi-Fi</p>
+            {powerSwitch("Wi-Fi", isOn("wifi"), (next) => {
+              setPowerNote("");
+              void setWifiPower(os, next).then((res) => {
+                if (!res.ok) setPowerNote(res.error ?? "");
+              });
+            })}
+          </div>
+          <WifiNetworks os={os} variant="panel" />
+          {powerNote && (
+            <p role="status" className="mt-2 text-[12px] leading-snug opacity-70">
+              {powerNote}
+            </p>
+          )}
+        </div>
+      )}
+
+      {expanded === "bluetooth" && (
+        <div className={`${card} mt-2.5 px-3.5 py-3`}>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <p className="text-[13px] font-semibold">Bluetooth</p>
+            {powerSwitch("Bluetooth", isOn("bluetooth"), (next) => {
+              setPowerNote("");
+              void setBluetoothPower(os, next).then((res) => {
+                if (!res.ok) setPowerNote(res.error ?? "");
+              });
+            })}
+          </div>
           <BluetoothDevices os={os} variant="panel" />
+          {powerNote && (
+            <p role="status" className="mt-2 text-[12px] leading-snug opacity-70">
+              {powerNote}
+            </p>
+          )}
         </div>
       )}
 

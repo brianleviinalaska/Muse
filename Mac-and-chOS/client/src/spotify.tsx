@@ -9,7 +9,7 @@
 // commands. Playlists/likes made inside this app are kept separately,
 // labeled "On this Mac-and-chOS".
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
 Check,
@@ -189,19 +189,78 @@ function mediaBlobUrl(url: string): Promise<string> {
   return promise;
 }
 
-function ArtImg({
+// Cover art loads in batches: every visible cover registers here and
+// one musicArtBatch request fetches them all (the server caches the
+// bytes permanently, so later opens are same-origin and instant).
+// One request per cover — 35+ on Home, ~200 in Your Library, each a
+// base64 round-trip competing with playback — was the main reason
+// Spotify felt extremely slow. Thumbnails also ask for the small
+// variant where the CDN has one (64px, ~2KB, instead of 300px ~17KB).
+const artCache = new Map<string, string>();
+const artWaiters = new Map<string, ((src: string) => void)[]>();
+let artFlushTimer: number | null = null;
+
+function sizedArt(url: string, px: number): string {
+  if (px > 96) return url;
+  return url
+    .replace("ab67616d00001e02", "ab67616d00004851")
+    .replace("mosaic.scdn.co/300/", "mosaic.scdn.co/64/")
+    .replace(/\/\d+x\d+(bb)?\.(jpg|png)/, "/100x100$1.$2");
+}
+
+function flushArtQueue() {
+  artFlushTimer = null;
+  const urls = [...artWaiters.keys()].slice(0, 48);
+  if (urls.length === 0) return;
+  const waiters = urls.map((u) => artWaiters.get(u) ?? []);
+  for (const u of urls) artWaiters.delete(u);
+  if (artWaiters.size > 0) scheduleArtFlush();
+  api
+    .musicArtBatch({ urls })
+    .then((res) => {
+      const byUrl = new Map(res.art.map((a) => [a.url, a.src]));
+      urls.forEach((u, i) => {
+        const src = byUrl.get(u) ?? "";
+        if (src) artCache.set(u, src);
+        for (const resolve of waiters[i] ?? []) resolve(src);
+      });
+    })
+    .catch(() => {
+      for (const list of waiters) for (const resolve of list) resolve("");
+    });
+}
+function scheduleArtFlush() {
+  if (artFlushTimer !== null) return;
+  artFlushTimer = window.setTimeout(flushArtQueue, 40);
+}
+function loadArt(url: string): Promise<string> {
+  const cached = artCache.get(url);
+  if (cached) return Promise.resolve(cached);
+  return new Promise((resolve) => {
+    const list = artWaiters.get(url) ?? [];
+    list.push(resolve);
+    artWaiters.set(url, list);
+    if (artWaiters.size >= 48) flushArtQueue();
+    else scheduleArtFlush();
+  });
+}
+
+const ArtImg = memo(function ArtImg({
   src,
   alt,
   className,
+  px = 64,
 }: {
   src: string;
   alt: string;
   className: string;
+  px?: number;
 }) {
-  const [url, setUrl] = useState<string | null>(() => blobCache.get(src) ?? null);
+  const sized = sizedArt(src, px);
+  const [url, setUrl] = useState<string | null>(() => artCache.get(sized) ?? null);
   const ref = useRef<HTMLSpanElement | null>(null);
-  const [near, setNear] = useState(() => blobCache.has(src));
-  // Lazy: a library of 200 covers must not fire 200 art fetches at once.
+  const [near, setNear] = useState(() => artCache.has(sized));
+  // Lazy: covers below the fold wait until they scroll near.
   useEffect(() => {
     if (near || !ref.current) return;
     const observer = new IntersectionObserver(
@@ -215,24 +274,20 @@ function ArtImg({
   }, [near]);
   useEffect(() => {
     let live = true;
-    if (!src || !near || url) return;
-    mediaBlobUrl(src)
-      .then((u) => {
-        if (live) setUrl(u);
-      })
-      .catch(() => {
-        /* keep the placeholder tile */
-      });
+    if (!sized || !near || url) return;
+    loadArt(sized).then((u) => {
+      if (live && u) setUrl(u);
+    });
     return () => {
       live = false;
     };
-  }, [src, near, url]);
+  }, [sized, near, url]);
   if (!url)
     return (
       <span ref={ref} className={`block bg-[#2a2a2a] ${className}`} aria-hidden />
     );
-  return <img src={url} alt={alt} className={className} />;
-}
+  return <img src={url} alt={alt} className={className} loading="lazy" decoding="async" />;
+});
 const searchSongs = async (q: string, limit = 25): Promise<Track[]> =>
   (await catalog<RawTrack>(
     `search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=${limit}`,
@@ -373,6 +428,60 @@ function SeekSlider({
       <span className="w-9 shrink-0" aria-hidden>
         {max > 0 ? fmtTime(max) : "--:--"}
       </span>
+    </div>
+  );
+}
+
+// The seek row owns the playback position state. Position updates
+// arrive ~1x/sec while playing; keeping them here means only this
+// row re-renders, not the whole app (library rows included) — that
+// full re-render every second was a big part of the sluggish feel.
+function PlayerSeek({
+  sinkRef,
+  label,
+  initialProgress,
+  initialDuration,
+  onSeek,
+  onRestart,
+}: {
+  sinkRef: React.MutableRefObject<((progress: number, duration: number) => void) | null>;
+  label: string;
+  initialProgress: number;
+  initialDuration: number;
+  onSeek: (seconds: number) => void;
+  onRestart: () => void;
+}) {
+  const [pos, setPos] = useState({ progress: initialProgress, duration: initialDuration });
+  useEffect(() => {
+    sinkRef.current = (progress, duration) =>
+      setPos((prev) =>
+        prev.progress === progress && prev.duration === duration
+          ? prev
+          : { progress, duration },
+      );
+    return () => {
+      sinkRef.current = null;
+    };
+  }, [sinkRef]);
+  return (
+    <div className="mt-1 flex items-center gap-1.5">
+      <button
+        type="button"
+        aria-label="Restart song from beginning"
+        title="Restart from beginning"
+        onClick={onRestart}
+        className="shrink-0 rounded-full p-1.5 text-[#b3b3b3] hover:text-white"
+      >
+        <RotateCcw size={15} />
+      </button>
+      <div className="min-w-0 flex-1">
+        <SeekSlider
+          label={label}
+          value={pos.progress}
+          max={pos.duration || 30}
+          onSeek={(v) => onSeek(Math.min(v, Math.max(0, (pos.duration || 30) - 0.05)))}
+        />
+      </div>
     </div>
   );
 }
@@ -551,8 +660,6 @@ export function SpotifyApp({ os }: AppProps) {
   const [queue, setQueue] = useState<Track[]>([]);
   const [queueIndex, setQueueIndex] = useState(-1);
   const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [duration, setDuration] = useState(30);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<"off" | "all" | "one">("off");
   const [muted, setMuted] = useState(false);
@@ -578,23 +685,47 @@ export function SpotifyApp({ os }: AppProps) {
   const progressRef = useRef(0);
   const progressAtRef = useRef(0);
   const durationRef = useRef(30);
-  // Position updates arrive several times a second; re-rendering the
-  // whole app (356 Liked rows included) for each one makes taps feel
-  // sluggish. The slider only needs ~1s resolution while playing.
-  const pushProgress = useCallback((t: number) => {
-    const now = performance.now();
-    if (Math.abs(t - progressRef.current) >= 0.9 || now - progressAtRef.current > 900) {
+  // Position updates go straight to the seek row (PlayerSeek) via
+  // this sink; the app itself never re-renders for playback position.
+  const seekSinkRef = useRef<((progress: number, duration: number) => void) | null>(null);
+  const emitSeek = useCallback(() => {
+    seekSinkRef.current?.(progressRef.current, durationRef.current);
+  }, []);
+  const pushProgress = useCallback(
+    (t: number) => {
+      const now = performance.now();
+      if (Math.abs(t - progressRef.current) >= 0.9 || now - progressAtRef.current > 900) {
+        progressRef.current = t;
+        progressAtRef.current = now;
+        emitSeek();
+      }
+    },
+    [emitSeek],
+  );
+  const forceProgress = useCallback(
+    (t: number) => {
       progressRef.current = t;
-      progressAtRef.current = now;
-      setProgress(t);
-    }
-  }, []);
-  const pushDuration = useCallback((d: number) => {
-    if (Math.abs(d - durationRef.current) > 0.5) {
+      progressAtRef.current = performance.now();
+      emitSeek();
+    },
+    [emitSeek],
+  );
+  const pushDuration = useCallback(
+    (d: number) => {
+      if (Math.abs(d - durationRef.current) > 0.5) {
+        durationRef.current = d;
+        emitSeek();
+      }
+    },
+    [emitSeek],
+  );
+  const forceDuration = useCallback(
+    (d: number) => {
       durationRef.current = d;
-      setDuration(d);
-    }
-  }, []);
+      emitSeek();
+    },
+    [emitSeek],
+  );
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stateRef = useRef({ queue, queueIndex, shuffle, repeat });
   stateRef.current = { queue, queueIndex, shuffle, repeat };
@@ -637,16 +768,21 @@ export function SpotifyApp({ os }: AppProps) {
     queryKey: ["spotify-library", os.accountEmail],
     queryFn: () => api.getSpotifyLibrary({ token: os.sessionToken }),
     enabled: isOwner,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
     refetchInterval: (q) => (q.state.data?.status.running ? 5000 : false),
   });
-  const realItems: RealItem[] = libraryQueryResult.data?.items ?? [];
+  const realItems: RealItem[] = useMemo(
+    () => libraryQueryResult.data?.items ?? [],
+    [libraryQueryResult.data],
+  );
   const syncStatus = libraryQueryResult.data?.status;
-  const realPlaylists = realItems.filter((i) => i.category === "playlist");
-  const realAlbums = realItems.filter((i) => i.category === "album");
-  const realArtists = realItems.filter((i) => i.category === "artist");
-  const realShows = realItems.filter((i) => i.category === "show");
-  const realAudiobooks = realItems.filter((i) => i.category === "audiobook");
-  const realLiked = realItems.filter((i) => i.category === "liked");
+  const realPlaylists = useMemo(() => realItems.filter((i) => i.category === "playlist"), [realItems]);
+  const realAlbums = useMemo(() => realItems.filter((i) => i.category === "album"), [realItems]);
+  const realArtists = useMemo(() => realItems.filter((i) => i.category === "artist"), [realItems]);
+  const realShows = useMemo(() => realItems.filter((i) => i.category === "show"), [realItems]);
+  const realAudiobooks = useMemo(() => realItems.filter((i) => i.category === "audiobook"), [realItems]);
+  const realLiked = useMemo(() => realItems.filter((i) => i.category === "liked"), [realItems]);
   const libraryLoaded = libraryQueryResult.data !== undefined;
   const syncRunning = Boolean(syncStatus?.running) || syncing;
 
@@ -675,6 +811,7 @@ export function SpotifyApp({ os }: AppProps) {
     }
   }, [isOwner, libraryLoaded, realItems.length, syncStatus, refreshLibrary]);
 
+  const collectionCacheRef = useRef(new Map<string, Track[]>());
   useEffect(() => {
     if (view.kind !== "realItem") return;
     const item = view.item;
@@ -684,6 +821,11 @@ export function SpotifyApp({ os }: AppProps) {
       item.category !== "artist"
     )
       return;
+    const cachedTracks = collectionCacheRef.current.get(item.uri);
+    if (cachedTracks) {
+      setCollectionTracks({ uri: item.uri, tracks: cachedTracks });
+      return;
+    }
     let live = true;
     setCollectionTracks({ uri: item.uri, tracks: null });
     if (item.category === "artist") {
@@ -695,10 +837,9 @@ export function SpotifyApp({ os }: AppProps) {
           const mine = songs.filter(
             (t) => t.artist.toLowerCase() === item.title.toLowerCase(),
           );
-          setCollectionTracks({
-            uri: item.uri,
-            tracks: (mine.length ? mine : songs).slice(0, 20),
-          });
+          const tracks = (mine.length ? mine : songs).slice(0, 20);
+          collectionCacheRef.current.set(item.uri, tracks);
+          setCollectionTracks({ uri: item.uri, tracks });
         })
         .catch(() => {
           if (live) setCollectionTracks({ uri: item.uri, tracks: [] });
@@ -714,9 +855,7 @@ export function SpotifyApp({ os }: AppProps) {
       })
       .then((res) => {
         if (!live) return;
-        setCollectionTracks({
-          uri: item.uri,
-          tracks: res.tracks.map((t) => ({
+        const tracks = res.tracks.map((t) => ({
             id: -[...t.spotifyId].reduce(
               (acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 100000000,
               11,
@@ -728,8 +867,9 @@ export function SpotifyApp({ os }: AppProps) {
             preview: "",
             durMs: t.durationMs,
             spotifyId: t.spotifyId,
-          })),
-        });
+          }));
+        if (tracks.length) collectionCacheRef.current.set(item.uri, tracks);
+        setCollectionTracks({ uri: item.uri, tracks });
       })
       .catch(() => {
         if (live) setCollectionTracks({ uri: item.uri, tracks: [] });
@@ -920,7 +1060,7 @@ export function SpotifyApp({ os }: AppProps) {
     }
     fullTrackCacheRef.current = map;
   }
-  const fullTrackInflightRef = useRef(new Map<string, Promise<string | null>>());
+  const fullTrackInflightRef = useRef(new Map<string, { promise: Promise<string | null>; urgent: boolean }>());
   const persistFullTrackCache = useCallback(() => {
     try {
       const rows = [...fullTrackCacheRef.current!.entries()].map(
@@ -934,11 +1074,19 @@ export function SpotifyApp({ os }: AppProps) {
       /* ignore */
     }
   }, []);
-  // Warm player: mount the full-song iframe (paused, hidden) as soon as
-  // any match is known, so the first tap loads into a running player
-  // instead of building the YouTube player from scratch after the tap.
+  // Warm player: mount the full-song iframe (paused, hidden) as soon
+  // as any match is known, so the first tap loads into a running
+  // player instead of building the YouTube player from scratch after
+  // the tap (that build alone measured ~1s+ before any audio). The
+  // mount is delayed a beat so the library and cover art paint first;
+  // a tap before it fires mounts the player directly.
+  const warmTimerRef = useRef<number | null>(null);
   const warmPlayer = useCallback((videoId: string) => {
-    setYtMount((prev) => prev ?? { videoId, nonce: 1, warm: true });
+    if (ytMountRef.current || warmTimerRef.current !== null) return;
+    warmTimerRef.current = window.setTimeout(() => {
+      warmTimerRef.current = null;
+      setYtMount((prev) => prev ?? { videoId, nonce: 1, warm: true });
+    }, 600);
   }, []);
   useEffect(() => {
     for (const v of fullTrackCacheRef.current!.values()) {
@@ -949,49 +1097,115 @@ export function SpotifyApp({ os }: AppProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const resolveFullTrack = useCallback((track: Track): Promise<string | null> => {
-    const cache = fullTrackCacheRef.current!;
-    const key = trackCacheKey(track);
-    const cached = cache.get(key);
-    if (cached) return Promise.resolve(cached);
-    if (cached === null) {
-      const at = negativeAtRef.current.get(key) ?? 0;
-      if (Date.now() - at < 30 * 60 * 1000) return Promise.resolve(null);
-      cache.delete(key);
-      negativeAtRef.current.delete(key);
-    }
-    const inflight = fullTrackInflightRef.current.get(key);
-    if (inflight) return inflight;
-    const promise = api
-      .findFullTrack({ title: track.title, artist: track.artist, durationMs: track.durMs })
-      .then((res) => {
-        const matched = res.ok ? res.videoId : null;
-        cache.set(key, matched);
-        if (matched) warmPlayer(matched);
-        else negativeAtRef.current.set(key, Date.now());
-        persistFullTrackCache();
-        return matched;
-      })
-      .catch(() => null)
-      .finally(() => fullTrackInflightRef.current.delete(key));
-    fullTrackInflightRef.current.set(key, promise);
-    return promise;
-  }, [trackCacheKey, persistFullTrackCache, warmPlayer]);
-  const prefetchQueueRef = useRef<Track[]>([]);
-  const prefetchQueuedRef = useRef(new Set<string>());
-  const prefetchActiveRef = useRef(0);
-  const pumpPrefetchRef = useRef<() => void>(() => {});
-  pumpPrefetchRef.current = () => {
-    while (prefetchActiveRef.current < 3 && prefetchQueueRef.current.length > 0) {
-      const next = prefetchQueueRef.current.shift()!;
-      prefetchQueuedRef.current.delete(trackCacheKey(next));
-      if (fullTrackCacheRef.current!.has(trackCacheKey(next))) continue;
-      prefetchActiveRef.current += 1;
-      void resolveFullTrack(next).finally(() => {
-        prefetchActiveRef.current -= 1;
-        pumpPrefetchRef.current();
+  const rememberMatch = useCallback(
+    (key: string, matched: string | null, urgent: boolean) => {
+      // A prefetch miss is not remembered: the tap that follows still
+      // gets the full multi-query search instead of a cached "no".
+      if (matched) {
+        fullTrackCacheRef.current!.set(key, matched);
+        warmPlayer(matched);
+      } else if (urgent) {
+        fullTrackCacheRef.current!.set(key, null);
+        negativeAtRef.current.set(key, Date.now());
+      } else {
+        return;
+      }
+      persistFullTrackCache();
+    },
+    [persistFullTrackCache, warmPlayer],
+  );
+  // urgent=true is a tap on Play: full search, right now, ahead of any
+  // prefetch work. Prefetches go through the batch queue below.
+  const resolveFullTrack = useCallback(
+    async (track: Track, urgent = false): Promise<string | null> => {
+      const cache = fullTrackCacheRef.current!;
+      const key = trackCacheKey(track);
+      const cached = cache.get(key);
+      if (cached) return cached;
+      if (cached === null) {
+        const at = negativeAtRef.current.get(key) ?? 0;
+        if (Date.now() - at < 30 * 60 * 1000) return null;
+        cache.delete(key);
+        negativeAtRef.current.delete(key);
+      }
+      const inflight = fullTrackInflightRef.current.get(key);
+      if (inflight) {
+        const joined = await inflight.promise;
+        if (joined || !urgent || inflight.urgent) return joined;
+        // Joined a prefetch that missed: fall through to the full
+        // search rather than giving up on the tap.
+      }
+      if (!urgent) {
+        prefetchTrackRef.current(track);
+        return fullTrackInflightRef.current.get(key)?.promise ?? null;
+      }
+      const promise = api
+        .findFullTrack({
+          title: track.title,
+          artist: track.artist,
+          durationMs: track.durMs,
+          prefetch: false,
+        })
+        .then((res) => {
+          const matched = res.ok ? res.videoId : null;
+          rememberMatch(key, matched, true);
+          return matched;
+        })
+        .catch(() => null)
+        .finally(() => fullTrackInflightRef.current.delete(key));
+      fullTrackInflightRef.current.set(key, { promise, urgent: true });
+      return promise;
+    },
+    [trackCacheKey, rememberMatch],
+  );
+  // Prefetch queue: visible-list songs collect for a beat, then ONE
+  // batch request resolves them server-side (one search per song,
+  // capped parallelism) instead of a dozen individual requests
+  // competing with the tap, the art, and the library.
+  const prefetchPendingRef = useRef(new Map<string, Track>());
+  const prefetchTimerRef = useRef<number | null>(null);
+  const prefetchBatchesRef = useRef(0);
+  const flushPrefetchRef = useRef<() => void>(() => {});
+  flushPrefetchRef.current = () => {
+    prefetchTimerRef.current = null;
+    if (prefetchBatchesRef.current >= 2 || prefetchPendingRef.current.size === 0)
+      return;
+    const batch = [...prefetchPendingRef.current.entries()].slice(0, 16);
+    for (const [key] of batch) prefetchPendingRef.current.delete(key);
+    const resolvers = new Map<string, (v: string | null) => void>();
+    for (const [key] of batch) {
+      const promise = new Promise<string | null>((resolve) => {
+        resolvers.set(key, resolve);
       });
+      fullTrackInflightRef.current.set(key, { promise, urgent: false });
     }
+    prefetchBatchesRef.current += 1;
+    api
+      .findFullTracks({
+        tracks: batch.map(([, t]) => ({
+          title: t.title,
+          artist: t.artist,
+          durationMs: t.durMs,
+        })),
+      })
+      .then((res) => {
+        batch.forEach(([key], i) => {
+          const matched = res.results[i]?.ok ? res.results[i]!.videoId : null;
+          rememberMatch(key, matched, false);
+          resolvers.get(key)?.(matched);
+        });
+      })
+      .catch(() => {
+        for (const [key] of batch) resolvers.get(key)?.(null);
+      })
+      .finally(() => {
+        prefetchBatchesRef.current -= 1;
+        for (const [key] of batch) {
+          if (!fullTrackInflightRef.current.get(key)?.urgent)
+            fullTrackInflightRef.current.delete(key);
+        }
+        if (prefetchPendingRef.current.size > 0) flushPrefetchRef.current();
+      });
   };
   const prefetchTrack = useCallback(
     (track: Track | undefined) => {
@@ -1000,15 +1214,21 @@ export function SpotifyApp({ os }: AppProps) {
       if (
         fullTrackCacheRef.current!.has(key) ||
         fullTrackInflightRef.current.has(key) ||
-        prefetchQueuedRef.current.has(key)
+        prefetchPendingRef.current.has(key)
       )
         return;
-      prefetchQueuedRef.current.add(key);
-      prefetchQueueRef.current.push(track);
-      pumpPrefetchRef.current();
+      prefetchPendingRef.current.set(key, track);
+      if (prefetchPendingRef.current.size >= 16) flushPrefetchRef.current();
+      else if (prefetchTimerRef.current === null)
+        prefetchTimerRef.current = window.setTimeout(
+          () => flushPrefetchRef.current(),
+          200,
+        );
     },
-    [resolveFullTrack, trackCacheKey],
+    [trackCacheKey],
   );
+  const prefetchTrackRef = useRef(prefetchTrack);
+  prefetchTrackRef.current = prefetchTrack;
   const prefetchList = useCallback(
     (tracks: Track[], count = 12) => {
       for (const t of tracks.slice(0, count)) prefetchTrack(t);
@@ -1019,6 +1239,23 @@ export function SpotifyApp({ os }: AppProps) {
     (tracks: Track[], index: number) => {
       prefetchTrack(tracks[index + 1]);
       prefetchTrack(tracks[index + 2]);
+      prefetchTrack(tracks[index + 3]);
+    },
+    [prefetchTrack],
+  );
+
+  // Hover prefetch with intent: sweeping the pointer down a list
+  // while scrolling must not queue a search per row. Resting on a
+  // row for a beat (or pressing it) resolves that song.
+  const hoverTimerRef = useRef<number | null>(null);
+  const hoverPrefetch = useCallback(
+    (track: Track) => {
+      if (hoverTimerRef.current !== null)
+        window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        prefetchTrack(track);
+      }, 150);
     },
     [prefetchTrack],
   );
@@ -1046,7 +1283,7 @@ export function SpotifyApp({ os }: AppProps) {
       if (st.repeat === "all" && st.queue.length > 0) next = 0;
       else {
         setPlaying(false);
-        setProgress(0);
+        forceProgress(0);
         return;
       }
     }
@@ -1070,7 +1307,7 @@ export function SpotifyApp({ os }: AppProps) {
         ytReadyRef.current = true;
         const pending = pendingVideoRef.current;
         if (pending && (ytMountRef.current?.warm || ytMountRef.current?.videoId !== pending)) {
-          ytCommand("loadVideoById", [pending, 0]);
+          ytCommand("loadVideoById", [pending, 0, "small"]);
         }
         return;
       }
@@ -1092,7 +1329,7 @@ export function SpotifyApp({ os }: AppProps) {
           // Never jump in in the middle: a fresh song starts at 0:00.
           if (currentTime > 2) {
             ytCommand("seekTo", [0, true]);
-            setProgress(0);
+            forceProgress(0);
           }
         }
       } else if (playerState === 2) {
@@ -1126,14 +1363,14 @@ export function SpotifyApp({ os }: AppProps) {
       const pending = pendingVideoRef.current;
       if (pending && !ytInfoSeenRef.current && ytReadyRef.current && (tries === 2 || tries === 6)) {
         // The load command raced the player's startup; send it again.
-        ytCommand("loadVideoById", [pending, 0]);
+        ytCommand("loadVideoById", [pending, 0, "small"]);
       } else if ((tries === 2 || tries === 5) && !ytHeardRef.current && pending) {
         // Nudge autoplay quickly, but only until the player answers —
         // never fight a pause the user just pressed.
         ytCommand("playVideo");
       }
       if (tries >= 20 || ytHeardRef.current) window.clearInterval(timer);
-    }, 150);
+    }, 100);
     return () => window.clearInterval(timer);
   }, [videoId, ytCommand]);
 
@@ -1161,6 +1398,23 @@ export function SpotifyApp({ os }: AppProps) {
     return audioRef.current;
   }, [pushProgress, pushDuration]);
 
+  // Bookkeeping saves (recent list) are deferred: setSetting
+  // re-renders the desktop and posts to the server, and neither
+  // should compete with starting the audio the user just tapped.
+  const recentTimerRef = useRef<number | null>(null);
+  const saveRecentSoon = useCallback(
+    (track: Track) => {
+      if (recentTimerRef.current !== null)
+        window.clearTimeout(recentTimerRef.current);
+      recentTimerRef.current = window.setTimeout(() => {
+        recentTimerRef.current = null;
+        const nextRecent = [track, ...recent.filter((r) => r.id !== track.id)].slice(0, 20);
+        save("spotifyRecent", nextRecent);
+      }, 1500);
+    },
+    [recent, save],
+  );
+
   const playTrackAt = useCallback(
     async (tracks: Track[], index: number) => {
       const track = tracks[index];
@@ -1172,9 +1426,9 @@ export function SpotifyApp({ os }: AppProps) {
       setQueue(tracks);
       setQueueIndex(index);
       progressRef.current = 0;
-      setProgress(0);
+      forceProgress(0);
       durationRef.current = track.durMs > 0 ? track.durMs / 1000 : 30;
-      setDuration(durationRef.current);
+      forceDuration(durationRef.current);
       setEmbed(null);
       setVideoId(null);
       setFullTrack(false);
@@ -1188,7 +1442,7 @@ export function SpotifyApp({ os }: AppProps) {
 
       // Full song first — usually already resolved by the cache or by
       // prefetching while the previous song played / the pointer hovered.
-      const matched = await resolveFullTrack(track);
+      const matched = await resolveFullTrack(track, true);
       if (playSeqRef.current !== seq) return; // superseded by a newer tap
       if (matched) {
         setFullTrack(true);
@@ -1198,7 +1452,10 @@ export function SpotifyApp({ os }: AppProps) {
           // Fast path: load into the already-running (warmed) player
           // instead of rebuilding the iframe from scratch. If it is
           // still starting up, onReady/handshake sends the load.
-          if (ytReadyRef.current) ytCommand("loadVideoById", [matched, 0]);
+          if (ytReadyRef.current) {
+            ytCommand("loadVideoById", [matched, 0, "small"]);
+            ytCommand("playVideo");
+          }
           ytCommand("setVolume", [muted ? 0 : volume]);
           // Watchdog: if the running player never answers, rebuild it.
           window.setTimeout(() => {
@@ -1211,8 +1468,7 @@ export function SpotifyApp({ os }: AppProps) {
           setYtMount({ videoId: matched, nonce: Date.now() });
         }
         prefetchUpcoming(tracks, index);
-        const nextRecent = [track, ...recent.filter((r) => r.id !== track.id)].slice(0, 20);
-        save("spotifyRecent", nextRecent);
+        saveRecentSoon(track);
         return;
       }
 
@@ -1228,21 +1484,20 @@ export function SpotifyApp({ os }: AppProps) {
           if (audio.src !== url) audio.src = url;
           else audio.load(); // same clip again: reload so it starts over
           audio.volume = muted ? 0 : volume / 100;
-          setDuration(30);
+          forceDuration(30);
           try {
             audio.currentTime = 0;
           } catch {
             /* metadata not ready yet; reset again after play() */
           }
-          setProgress(0);
+          forceProgress(0);
           await audio.play();
           if (playSeqRef.current === seq && audio.currentTime > 0.25) {
             audio.currentTime = 0;
-            setProgress(0);
+            forceProgress(0);
           }
           prefetchUpcoming(tracks, index);
-          const nextRecent = [track, ...recent.filter((r) => r.id !== track.id)].slice(0, 20);
-          save("spotifyRecent", nextRecent);
+          saveRecentSoon(track);
           return;
         } catch {
           /* fall through to the embed / error below */
@@ -1301,10 +1556,14 @@ export function SpotifyApp({ os }: AppProps) {
   useEffect(() => {
     if (warmedLikedRef.current || realLiked.length === 0) return;
     warmedLikedRef.current = true;
-    // First screen of Liked Songs, resolved in the background (max 3
-    // lookups at once) so tapping any of them starts with no search.
-    prefetchList(realLiked.slice(0, 12).map(likedToTrack));
-    prefetchList(recent, 6);
+    // First screen of Liked Songs + recent, resolved in the
+    // background as one batch so tapping any of them starts with no
+    // search. Delayed a beat so the library and cover art load
+    // first instead of competing with a dozen searches.
+    window.setTimeout(() => {
+      prefetchList(realLiked.slice(0, 12).map(likedToTrack));
+      prefetchList(recent, 6);
+    }, 1500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realLiked.length, prefetchList]);
 
@@ -1317,7 +1576,7 @@ export function SpotifyApp({ os }: AppProps) {
       audioRef.current.currentTime = target;
     }
     progressRef.current = target;
-    setProgress(target);
+    forceProgress(target);
   };
   const togglePlay = () => {
     if (!current) return;
@@ -1355,7 +1614,7 @@ export function SpotifyApp({ os }: AppProps) {
     playTrackAt(queue, next);
   };
   const prevTrack = () => {
-    if (progress > 3) {
+    if (progressRef.current > 3) {
       seekTo(0);
       return;
     }
@@ -1574,16 +1833,19 @@ export function SpotifyApp({ os }: AppProps) {
   // Let Raven answer "what's playing?" without opening Spotify.
   const nowPlayingKey = current ? `${current.id}:${playing}` : "";
   useEffect(() => {
-    os.setSetting(
-      "app.spotify.nowPlaying",
-      current
-        ? JSON.stringify({
-            title: current.title,
-            artist: current.artist,
-            playing,
-          })
-        : "",
-    );
+    const timer = window.setTimeout(() => {
+      os.setSetting(
+        "app.spotify.nowPlaying",
+        current
+          ? JSON.stringify({
+              title: current.title,
+              artist: current.artist,
+              playing,
+            })
+          : "",
+      );
+    }, 800);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowPlayingKey]);
 
@@ -1645,7 +1907,7 @@ export function SpotifyApp({ os }: AppProps) {
     return (
       <div
         key={`${t.id}-${index}`}
-        onPointerEnter={() => prefetchTrack(t)}
+        onPointerEnter={() => hoverPrefetch(t)}
         onPointerDown={() => prefetchTrack(t)}
         className={`group relative flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10 ${isCurrent ? "bg-white/10" : ""}`}
       >
@@ -1739,7 +2001,7 @@ export function SpotifyApp({ os }: AppProps) {
         className="block w-full text-left"
       >
         {a.art ? (
-          <ArtImg src={a.art} alt={`${a.title} cover art`} className="mb-3 aspect-square w-full rounded-md object-cover shadow-lg" />
+          <ArtImg src={a.art} alt={`${a.title} cover art`} px={300} className="mb-3 aspect-square w-full rounded-md object-cover shadow-lg" />
         ) : (
           <span className="mb-3 flex aspect-square w-full items-center justify-center rounded-md bg-[#2a2a2a] text-3xl">♪</span>
         )}
@@ -1760,9 +2022,9 @@ export function SpotifyApp({ os }: AppProps) {
     </div>
   );
 
-  const realArt = (item: RealItem, className: string) =>
+  const realArt = (item: RealItem, className: string, px = 64) =>
     item.artUrl ? (
-      <ArtImg src={item.artUrl} alt="" className={className} />
+      <ArtImg src={item.artUrl} alt="" className={className} px={px} />
     ) : (
       <span className={`flex items-center justify-center bg-[#2a2a2a] text-[#8a8a8a] ${className}`}>
         <ListMusic size={20} />
@@ -1843,10 +2105,30 @@ export function SpotifyApp({ os }: AppProps) {
   const activePlaylist = view.kind === "playlist" ? playlists.find((p) => p.id === view.id) : undefined;
   const [likedVisible, setLikedVisible] = useState(80);
   useEffect(() => setLikedVisible(80), [likedQuery, view.kind]);
-  const likedFiltered = realLiked.filter(
-    (t) =>
-      !likedQuery.trim() ||
-      `${t.title} ${t.subtitle}`.toLowerCase().includes(likedQuery.trim().toLowerCase()),
+  const likedFiltered = useMemo(
+    () =>
+      realLiked.filter(
+        (t) =>
+          !likedQuery.trim() ||
+          `${t.title} ${t.subtitle}`.toLowerCase().includes(likedQuery.trim().toLowerCase()),
+      ),
+    [realLiked, likedQuery],
+  );
+  // Your Library renders a screenful at a time, not all ~200 rows
+  // (each with cover art) at once.
+  const [libraryVisible, setLibraryVisible] = useState(60);
+  useEffect(() => setLibraryVisible(60), [libraryFilter, libraryQuery, view.kind]);
+  const libraryFiltered = useMemo(
+    () =>
+      realItems
+        .filter((i) => i.category !== "liked")
+        .filter((i) => libraryFilter === "all" || i.category === libraryFilter)
+        .filter(
+          (i) =>
+            !libraryQuery.trim() ||
+            `${i.title} ${i.subtitle}`.toLowerCase().includes(libraryQuery.trim().toLowerCase()),
+        ),
+    [realItems, libraryFilter, libraryQuery],
   );
 
   return (
@@ -1927,7 +2209,7 @@ export function SpotifyApp({ os }: AppProps) {
                       aria-label={`Open album ${album.title} by ${album.subtitle}`}
                       className="rounded-lg bg-[#1f1f1f] p-3.5 text-left transition hover:bg-[#2a2a2a]"
                     >
-                      {realArt(album, "mb-3 aspect-square w-full rounded-md object-cover shadow-lg")}
+                      {realArt(album, "mb-3 aspect-square w-full rounded-md object-cover shadow-lg", 300)}
                       <span className="block truncate font-semibold text-white">{album.title}</span>
                       <span className="mt-0.5 block truncate text-[12px] text-[#b3b3b3]">{album.subtitle}</span>
                     </button>
@@ -2121,7 +2403,7 @@ export function SpotifyApp({ os }: AppProps) {
             </button>
             <div className="mb-4 flex items-end gap-4">
               {albumDetail.album.art && (
-                <ArtImg src={albumDetail.album.art} alt="" className="h-32 w-32 rounded-md object-cover shadow-2xl" />
+                <ArtImg src={albumDetail.album.art} alt="" px={300} className="h-32 w-32 rounded-md object-cover shadow-2xl" />
               )}
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide">Album</p>
@@ -2290,7 +2572,7 @@ export function SpotifyApp({ os }: AppProps) {
               likedFiltered.slice(0, likedVisible).map((t, i) => (
                   <div
                     key={t.uri}
-                    onPointerEnter={() => prefetchTrack(likedToTrack(t))}
+                    onPointerEnter={() => hoverPrefetch(likedToTrack(t))}
                     onPointerDown={() => prefetchTrack(likedToTrack(t))}
                     className="group flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10"
                   >
@@ -2348,7 +2630,7 @@ export function SpotifyApp({ os }: AppProps) {
             </button>
             <div className="mb-4 flex items-end gap-4">
               {activePlaylist.tracks[0]?.art ? (
-                <ArtImg src={activePlaylist.tracks[0].art} alt="" className="h-28 w-28 rounded-md object-cover shadow-2xl" />
+                <ArtImg src={activePlaylist.tracks[0].art} alt="" px={300} className="h-28 w-28 rounded-md object-cover shadow-2xl" />
               ) : (
                 <span className="flex h-28 w-28 shrink-0 items-center justify-center rounded-md bg-[#2a2a2a] shadow-2xl">
                   <ListMusic size={44} />
@@ -2426,6 +2708,7 @@ export function SpotifyApp({ os }: AppProps) {
               {realArt(
                 view.item,
                 `h-32 w-32 shrink-0 object-cover shadow-2xl ${view.item.category === "artist" ? "rounded-full" : "rounded-md"}`,
+                300,
               )}
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide">
@@ -2515,7 +2798,7 @@ export function SpotifyApp({ os }: AppProps) {
                     collectionTracks.tracks.map((t, i) => (
                       <div
                         key={`${t.spotifyId}-${i}`}
-                        onPointerEnter={() => prefetchTrack(t)}
+                        onPointerEnter={() => hoverPrefetch(t)}
                         onPointerDown={() => prefetchTrack(t)}
                         className="group flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/10"
                       >
@@ -2696,15 +2979,16 @@ export function SpotifyApp({ os }: AppProps) {
               </p>
             ) : (
               <div className="mb-6">
-                {realItems
-                  .filter((i) => i.category !== "liked")
-                  .filter((i) => libraryFilter === "all" || i.category === libraryFilter)
-                  .filter(
-                    (i) =>
-                      !libraryQuery.trim() ||
-                      `${i.title} ${i.subtitle}`.toLowerCase().includes(libraryQuery.trim().toLowerCase()),
-                  )
-                  .map(realRow)}
+                {libraryFiltered.slice(0, libraryVisible).map(realRow)}
+                {libraryFiltered.length > libraryVisible && (
+                  <button
+                    type="button"
+                    className="mt-3 rounded-full border border-white/30 px-4 py-1.5 font-semibold text-white hover:border-white"
+                    onClick={() => setLibraryVisible((v) => v + 120)}
+                  >
+                    Show more ({libraryFiltered.length - libraryVisible} more)
+                  </button>
+                )}
                 {libraryFilter === "audiobook" && realAudiobooks.length === 0 && (
                   <p>No audiobooks in your Spotify library.</p>
                 )}
@@ -2929,7 +3213,7 @@ export function SpotifyApp({ os }: AppProps) {
               <span className="block truncate font-medium text-white">{current.title}</span>
               <span className="block truncate text-[12px]">
                 {current.artist}
-                {buffering && progress === 0
+                {buffering
                   ? " · loading…"
                   : fullTrack
                     ? " · full song"
@@ -3026,27 +3310,14 @@ export function SpotifyApp({ os }: AppProps) {
               />
             </div>
           </div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="Restart song from beginning"
-              title="Restart from beginning"
-              onClick={() => seekTo(0)}
-              className="shrink-0 rounded-full p-1.5 text-[#b3b3b3] hover:text-white"
-            >
-              <RotateCcw size={15} />
-            </button>
-            <div className="min-w-0 flex-1">
-              <SeekSlider
-                label={`Seek in ${current.title}`}
-                value={progress}
-                max={duration || 30}
-                onSeek={(v) =>
-                  seekTo(Math.min(v, Math.max(0, (duration || 30) - 0.05)))
-                }
-              />
-            </div>
-          </div>
+          <PlayerSeek
+            sinkRef={seekSinkRef}
+            label={`Seek in ${current.title}`}
+            initialProgress={progressRef.current}
+            initialDuration={durationRef.current}
+            onSeek={seekTo}
+            onRestart={() => seekTo(0)}
+          />
           {fullTrack ? (
             <p className="mt-0.5 text-center text-[11px] text-[#8a8a8a]">
               Full song, from the beginning. Drag the slider to move around

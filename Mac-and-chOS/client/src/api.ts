@@ -1069,6 +1069,48 @@ export const api = {
       return { ok: false, dataBase64: "", contentType: "" };
     }
   },
+  async musicArtBatch(args: { urls: string[] }) {
+    // Standalone: fetch cover art in parallel (capped), data URIs back;
+    // direct URL fallback so art still shows if a CDN blocks the read.
+    const urls = args.urls.slice(0, 48);
+    const art: Array<{ url: string; src: string }> = new Array(urls.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < urls.length) {
+        const i = next++;
+        const url = urls[i] ?? "";
+        let src = url;
+        try {
+          const res = await fetch(url);
+          if (res.ok) {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            if (buf.length > 0 && buf.length < 2000000) {
+              let binary = "";
+              for (let j = 0; j < buf.length; j += 32768)
+                binary += String.fromCharCode(...buf.subarray(j, j + 32768));
+              src = `data:${res.headers.get("content-type") ?? "image/jpeg"};base64,${btoa(binary)}`;
+            }
+          }
+        } catch { /* direct URL fallback */ }
+        art[i] = { url, src };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, urls.length) }, worker));
+    return { art };
+  },
+  async findFullTracks(args: { tracks: Array<{ title: string; artist: string; durationMs: number }> }) {
+    const tracks = args.tracks.slice(0, 16);
+    const results: Array<{ ok: boolean; videoId: string; videoTitle: string; durationSec: number }> = new Array(tracks.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < tracks.length) {
+        const i = next++;
+        results[i] = await api.findFullTrack(tracks[i]!);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, tracks.length) }, worker));
+    return { results };
+  },
   async uploadMedia(args: {
     name: string;
     folder: string;
@@ -1309,7 +1351,7 @@ export const api = {
   }) {
     return { ok: false, error: "Gmail sending only works in the Muse space — standalone sends through the Mail app on this Mac." };
   },
-  async findFullTrack(args: { title: string; artist: string; durationMs: number }) {
+  async findFullTrack(args: { title: string; artist: string; durationMs: number; prefetch?: boolean }) {
     // Standalone: same official-audio match as the Muse space, fetched
     // directly by your browser. If YouTube blocks the cross-origin read,
     // this returns no match and the player falls back to the preview clip.

@@ -34,7 +34,13 @@ Wifi,
 import { api } from "./api";
 import { actionFields } from "./shims";
 import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, playChime, type AppProps } from "./os";
-import { BluetoothDevices } from "./bluetooth";
+import {
+BluetoothDevices,
+connectedBluetoothName,
+loadPairedDevices,
+setBluetoothPower,
+} from "./bluetooth";
+import { WifiNetworks, currentWifiNetwork, setWifiPower } from "./wifi";
 import {
 getMirrorStream,
 mirrorActive,
@@ -296,31 +302,7 @@ function PaneBody({
     case "messages":
       return <MessagesPane os={os} />;
     case "wifi":
-      return (
-        <>
-          <Group>
-            <Row label="Wi-Fi" sub={on("wifi") ? `Connected to ${s["wifiNetwork"] ?? "HomeNetwork"}` : "Off"}>
-              <Toggle label="Wi-Fi" checked={on("wifi")} onChange={setOn("wifi")} />
-            </Row>
-            {on("wifi") && (
-              <Row label="Network name" sub="What Control Center and the menu bar show">
-                <input
-                  aria-label="Wi-Fi network name"
-                  value={s["wifiNetwork"] ?? "HomeNetwork"}
-                  onChange={(e) => os.setSetting("wifiNetwork", e.target.value)}
-                  className="h-[28px] w-44 rounded-md bg-black/8 px-2.5 text-right outline-none dark:bg-white/10"
-                />
-              </Row>
-            )}
-          </Group>
-          <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
-            Turning Wi-Fi off takes Safari and Weather offline and updates
-            Control Center and the menu bar, just like a real Mac. A browser
-            desktop can't scan for real networks, so the name above is your
-            saved label for the connection you're on.
-          </p>
-        </>
-      );
+      return <WifiPane os={os} />;
     case "bluetooth":
       return <BluetoothPane os={os} />;
     case "network":
@@ -1029,25 +1011,92 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
   );
 }
 
-// Settings > Bluetooth: same toggle, paired list, and pairing flow as
-// Control Center (shared component + shared per-account settings).
+// Settings > Wi-Fi: same toggle and network list as Control
+// Center (shared component + shared per-account settings). Click a
+// network to switch; secured networks ask for a password, known
+// networks join directly. Passwords are never stored.
+function WifiPane({ os }: { os: AppProps["os"] }) {
+  const on = (os.settings["wifi"] ?? "on") === "on";
+  const [note, setNote] = useState("");
+  return (
+    <>
+      <Group>
+        <Row
+          label="Wi-Fi"
+          sub={
+            on
+              ? `Connected to ${currentWifiNetwork(os)}`
+              : "Off — Safari and Weather are offline"
+          }
+        >
+          <Toggle
+            label="Wi-Fi"
+            checked={on}
+            onChange={(v) => {
+              setNote("");
+              void setWifiPower(os, v).then((res) => {
+                if (!res.ok) setNote(res.error ?? "");
+              });
+            }}
+          />
+        </Row>
+      </Group>
+      <Group title="Networks">
+        <div className="px-3.5 py-2.5">
+          <WifiNetworks os={os} variant="settings" />
+        </div>
+      </Group>
+      {note && (
+        <p role="status" className="px-1 text-[12px] leading-relaxed text-[#ff453a]">
+          {note}
+        </p>
+      )}
+      <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
+        Click a network to switch to it — the name updates in Control
+        Center, the menu bar, and here, and your choice is remembered
+        for your account. Secured networks ask for a password the
+        first time; known networks join directly. Passwords are never
+        stored. In the standalone app on your Mac this lists your
+        Mac's real Wi-Fi networks and joins them for real; in this
+        space these are Mac-and-chOS networks, and turning Wi-Fi off
+        takes Safari and Weather offline.
+      </p>
+    </>
+  );
+}
+
+// Settings > Bluetooth: same toggle, paired-device list, and
+// pairing flow as Control Center (shared component + shared
+// per-account settings).
 function BluetoothPane({ os }: { os: AppProps["os"] }) {
   const on = (os.settings["bluetooth"] ?? "on") === "on";
+  const connected = connectedBluetoothName(os);
+  const pairedCount = loadPairedDevices(os).length;
+  const [note, setNote] = useState("");
   return (
     <>
       <Group>
         <Row
           label="Bluetooth"
           sub={
-            on
-              ? "On — pair real nearby devices from here or Control Center"
-              : "Off — devices can't connect"
+            !on
+              ? "Off — devices can't connect"
+              : connected
+                ? `Connected to ${connected}`
+                : pairedCount > 0
+                  ? `On — ${pairedCount} paired device${pairedCount === 1 ? "" : "s"}`
+                  : "On — pair real nearby devices from here or Control Center"
           }
         >
           <Toggle
             label="Bluetooth"
             checked={on}
-            onChange={(v) => os.setSetting("bluetooth", v ? "on" : "off")}
+            onChange={(v) => {
+              setNote("");
+              void setBluetoothPower(os, v).then((res) => {
+                if (!res.ok) setNote(res.error ?? "");
+              });
+            }}
           />
         </Row>
       </Group>
@@ -1056,11 +1105,19 @@ function BluetoothPane({ os }: { os: AppProps["os"] }) {
           <BluetoothDevices os={os} variant="settings" />
         </div>
       </Group>
+      {note && (
+        <p role="status" className="px-1 text-[12px] leading-relaxed text-[#ff453a]">
+          {note}
+        </p>
+      )}
       <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
-        Pairing uses your browser's real Bluetooth picker. Connected
-        devices show their battery and services when they expose them.
-        The on/off switch here, in Control Center, and in the menu bar
-        are the same switch.
+        Already-paired devices show here and in Control Center with
+        their type, connected state, and battery where they report
+        it. In the standalone app on your Mac this is your Mac's real
+        paired list; in this space it shows devices this browser was
+        granted and devices paired through Mac-and-chOS, remembered
+        for your account. The on/off switch here, in Control Center,
+        and in the menu bar are the same switch.
       </p>
     </>
   );
@@ -1097,12 +1154,24 @@ function NetworkPane({
       <Group>
         <Row
           label="Wi-Fi"
-          sub={on("wifi") ? `Connected to ${s["wifiNetwork"] ?? "HomeNetwork"}` : "Off"}
+          sub={on("wifi") ? `Connected to ${currentWifiNetwork(os)}` : "Off"}
           onClick={() => goPane("wifi")}
         >
           <span className={`h-2.5 w-2.5 rounded-full ${on("wifi") ? "bg-[#34c759]" : "bg-[#ff453a]"}`} />
         </Row>
-        <Row label="Bluetooth" sub={on("bluetooth") ? "On" : "Off"} onClick={() => goPane("bluetooth")}>
+        <Row
+          label="Bluetooth"
+          sub={
+            on("bluetooth")
+              ? connectedBluetoothName(os)
+                ? `Connected to ${connectedBluetoothName(os)}`
+                : loadPairedDevices(os).length > 0
+                  ? `On — ${loadPairedDevices(os).length} paired`
+                  : "On"
+              : "Off"
+          }
+          onClick={() => goPane("bluetooth")}
+        >
           <span className={`h-2.5 w-2.5 rounded-full ${on("bluetooth") ? "bg-[#34c759]" : "bg-[#8e8e93]"}`} />
         </Row>
         <Row

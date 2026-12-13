@@ -11,6 +11,12 @@
 //   POST /send-imessage   {to, text}        AppleScript to the Messages app
 //   GET  /api/mail-bridge                   {available} real Mail sending
 //   POST /send-mail       {to, subject, body} AppleScript to the Mail app
+//   GET  /api/bluetooth-devices             paired devices (system_profiler)
+//   POST /bluetooth-device {action,address} connect/disconnect/forget (blueutil)
+//   POST /bluetooth-power  {on}             radio on/off (blueutil)
+//   GET  /api/wifi-networks                 real networks + current SSID
+//   POST /join-wifi        {ssid,password?} networksetup; password never stored
+//   POST /wifi-power       {on}             networksetup -setairportpower
 //
 // Safety: binds localhost only, rejects non-local Host headers, never runs
 // shell text from request input (execFile with argument arrays), validates
@@ -206,6 +212,161 @@ async function handleSendMail(req, res) {
   return json(res, 200, { ok: true });
 }
 
+// ---- Bluetooth + Wi-Fi bridges (real Mac hardware, standalone only) ----
+// Test hooks: MAC_AND_CHOS_BT_FIXTURE / MAC_AND_CHOS_WIFI_FIXTURE point at
+// JSON files shaped like system_profiler output, for off-Mac testing.
+async function fixtureJson(envName) {
+  const path = process.env[envName];
+  if (!path) return null;
+  try { return JSON.parse(await readFile(path, "utf8")); } catch { return null; }
+}
+function parseBattery(v) {
+  if (typeof v === "number") return Math.max(0, Math.min(100, Math.round(v)));
+  if (typeof v === "string") { const n = parseInt(v, 10); if (Number.isFinite(n)) return Math.max(0, Math.min(100, n)); }
+  return null;
+}
+async function bluetoothState() {
+  let data = await fixtureJson("MAC_AND_CHOS_BT_FIXTURE");
+  if (!data) {
+    if (!IS_MAC) return { available: false, powered: null, devices: [], error: "Bluetooth bridge only works on a Mac." };
+    const r = await run("/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"], 30000);
+    if (!r.ok) return { available: false, powered: null, devices: [], error: "Couldn't read this Mac's Bluetooth devices." };
+    try { data = JSON.parse(r.stdout); } catch { return { available: false, powered: null, devices: [], error: "Couldn't parse Bluetooth data." }; }
+  }
+  const root = Array.isArray(data?.SPBluetoothDataType) ? data.SPBluetoothDataType[0] ?? {} : {};
+  const state = String(root.controller_properties?.controller_state ?? "");
+  const powered = state ? /on/i.test(state) : null;
+  const devices = [];
+  const collect = (rows, connected) => {
+    for (const row of Array.isArray(rows) ? rows : []) {
+      for (const [name, info] of Object.entries(row ?? {})) {
+        const d = info && typeof info === "object" ? info : {};
+        const address = String(d.device_address ?? d.address ?? "");
+        devices.push({
+          id: address || `mac:${name}`,
+          address,
+          name,
+          kind: String(d.device_minorType ?? d.minorType ?? d.device_type ?? ""),
+          minorType: String(d.device_minorType ?? d.minorType ?? ""),
+          connected,
+          battery: parseBattery(d.device_batteryLevelMain ?? d.device_batteryLevel ?? d.battery),
+        });
+      }
+    }
+  };
+  collect(root.device_connected, true);
+  collect(root.device_not_connected, false);
+  return { available: true, powered, devices };
+}
+function blueutilPath() {
+  for (const p of ["/opt/homebrew/bin/blueutil", "/usr/local/bin/blueutil"]) if (existsSync(p)) return p;
+  return null;
+}
+const BT_ADDRESS = /^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$/;
+async function handleBluetoothDevice(req, res) {
+  const body = await readBody(req).catch(() => null);
+  const action = ["connect", "disconnect", "forget"].includes(body?.action) ? body.action : "";
+  const address = typeof body?.address === "string" ? body.address.trim() : "";
+  if (!action || !BT_ADDRESS.test(address)) return json(res, 400, { ok: false, error: "A valid action and Bluetooth address are required." });
+  if (!IS_MAC) {
+    if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, action, address });
+    return json(res, 501, { ok: false, error: "Bluetooth control only works on a Mac." });
+  }
+  const tool = blueutilPath();
+  if (!tool) return json(res, 501, { ok: false, error: "Connect/disconnect/forget needs blueutil on this Mac (brew install blueutil). Your paired devices are still listed." });
+  const flag = action === "connect" ? "--connect" : action === "disconnect" ? "--disconnect" : "--unpair";
+  const r = await run(tool, [flag, address.replace(/:/g, "-")], 30000);
+  if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || `Couldn't ${action} that device.` });
+  return json(res, 200, { ok: true });
+}
+async function handleBluetoothPower(req, res) {
+  const body = await readBody(req).catch(() => null);
+  if (typeof body?.on !== "boolean") return json(res, 400, { ok: false, error: "on (boolean) is required." });
+  if (!IS_MAC) {
+    if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, powered: body.on });
+    return json(res, 501, { ok: false, error: "Bluetooth power only works on a Mac." });
+  }
+  const tool = blueutilPath();
+  if (!tool) return json(res, 501, { ok: false, error: "Bluetooth power needs blueutil on this Mac (brew install blueutil)." });
+  const r = await run(tool, ["-p", body.on ? "1" : "0"], 30000);
+  if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || "Couldn't change Bluetooth power." });
+  return json(res, 200, { ok: true, powered: body.on });
+}
+async function wifiInterface() {
+  const r = await run("/usr/sbin/networksetup", ["-listallhardwareports"], 15000);
+  const m = r.stdout.match(/Hardware Port: Wi-Fi\s*\nDevice: (\S+)/);
+  return m ? m[1] : "en0";
+}
+function parseSignal(v) {
+  if (typeof v === "number") return v;
+  const m = String(v ?? "").match(/-?\d+/);
+  return m ? parseInt(m[0], 10) : null;
+}
+async function wifiState() {
+  let data = await fixtureJson("MAC_AND_CHOS_WIFI_FIXTURE");
+  let known = new Set();
+  if (!data) {
+    if (!IS_MAC) return { available: false, powered: null, current: "", networks: [], error: "Wi-Fi bridge only works on a Mac." };
+    const r = await run("/usr/sbin/system_profiler", ["SPAirPortDataType", "-json"], 30000);
+    if (!r.ok) return { available: false, powered: null, current: "", networks: [], error: "Couldn't read this Mac's Wi-Fi networks." };
+    try { data = JSON.parse(r.stdout); } catch { return { available: false, powered: null, current: "", networks: [], error: "Couldn't parse Wi-Fi data." }; }
+    const iface = await wifiInterface();
+    const pref = await run("/usr/sbin/networksetup", ["-listpreferredwirelessnetworks", iface], 15000);
+    known = new Set(pref.stdout.split("\n").slice(1).map((s) => s.trim()).filter(Boolean));
+  }
+  const root = Array.isArray(data?.SPAirPortDataType) ? data.SPAirPortDataType[0] ?? {} : {};
+  const ifaceInfo = Array.isArray(root.spairport_airport_interfaces) ? root.spairport_airport_interfaces[0] ?? {} : {};
+  const status = String(ifaceInfo.spairport_status_information ?? ifaceInfo.spairport_airport_status ?? "");
+  const powered = status ? !/off/i.test(status) : null;
+  const currentInfo = ifaceInfo.spairport_current_network_information ?? null;
+  const current = currentInfo?._name ? String(currentInfo._name) : "";
+  const networks = [];
+  const seen = new Set();
+  const addNet = (n) => {
+    const ssid = String(n?._name ?? n?.ssid ?? "");
+    if (!ssid || seen.has(ssid)) return;
+    seen.add(ssid);
+    const security = String(n?.spairport_security_mode ?? n?.security ?? "");
+    networks.push({
+      ssid,
+      rssi: parseSignal(n?.spairport_signal_noise ?? n?.rssi),
+      secured: security ? !/none|open/i.test(security) : n?.secured !== false,
+      known: known.has(ssid) || n?.known === true || ssid === current,
+    });
+  };
+  if (currentInfo) addNet(currentInfo);
+  for (const n of ifaceInfo.spairport_airport_other_local_wireless_networks ?? []) addNet(n);
+  return { available: true, powered, current, networks };
+}
+async function handleJoinWifi(req, res) {
+  const body = await readBody(req).catch(() => null);
+  const ssid = typeof body?.ssid === "string" ? body.ssid.trim() : "";
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (!ssid || ssid.length > 64 || password.length > 128) return json(res, 400, { ok: false, error: "A valid network name is required." });
+  if (!IS_MAC) {
+    if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, current: ssid });
+    return json(res, 501, { ok: false, error: "Joining Wi-Fi only works on a Mac." });
+  }
+  const iface = await wifiInterface();
+  const args = ["-setairportnetwork", iface, ssid];
+  if (password) args.push(password); // used once, never stored or logged
+  const r = await run("/usr/sbin/networksetup", args, 60000);
+  if (!r.ok || /error|failed/i.test(r.stdout)) return json(res, 500, { ok: false, error: "Couldn't join that network. Check the password and try again." });
+  return json(res, 200, { ok: true, current: ssid });
+}
+async function handleWifiPower(req, res) {
+  const body = await readBody(req).catch(() => null);
+  if (typeof body?.on !== "boolean") return json(res, 400, { ok: false, error: "on (boolean) is required." });
+  if (!IS_MAC) {
+    if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, powered: body.on });
+    return json(res, 501, { ok: false, error: "Wi-Fi power only works on a Mac." });
+  }
+  const iface = await wifiInterface();
+  const r = await run("/usr/sbin/networksetup", ["-setairportpower", iface, body.on ? "on" : "off"], 30000);
+  if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || "Couldn't change Wi-Fi power." });
+  return json(res, 200, { ok: true, powered: body.on });
+}
+
 async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === "/" || rel === "") rel = "/index.html";
@@ -258,6 +419,12 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && path === "/launch-app") return await handleLaunch(req, res);
     if (req.method === "POST" && path === "/send-imessage") return await handleSendIMessage(req, res);
     if (req.method === "POST" && path === "/send-mail") return await handleSendMail(req, res);
+    if (req.method === "GET" && path === "/api/bluetooth-devices") return json(res, 200, await bluetoothState());
+    if (req.method === "POST" && path === "/bluetooth-device") return await handleBluetoothDevice(req, res);
+    if (req.method === "POST" && path === "/bluetooth-power") return await handleBluetoothPower(req, res);
+    if (req.method === "GET" && path === "/api/wifi-networks") return json(res, 200, await wifiState());
+    if (req.method === "POST" && path === "/join-wifi") return await handleJoinWifi(req, res);
+    if (req.method === "POST" && path === "/wifi-power") return await handleWifiPower(req, res);
     if (req.method === "GET" || req.method === "HEAD") return await serveStatic(req, res, path);
     res.writeHead(405);
     return res.end("Method not allowed");
