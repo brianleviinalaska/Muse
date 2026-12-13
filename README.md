@@ -144,7 +144,7 @@ install steps from bun.sh), starts it, and opens your browser. Press
 
 
 <p align="center">
-  <img src="icons/mac-and-chos.svg" alt="Mac-and-chOS icon" width="180">
+  <img src="icons/Mac-and-chOS.svg" alt="Mac-and-chOS icon" width="180">
 </p>
 
 ## Mac-and-chOS
@@ -206,7 +206,7 @@ dependencies.)
 - `myst-game-guide/` — Myst Game Guide: walkthroughs for Myst Island and all four Ages.
 - `doom/` — DOOM: playable DOOM-style raycast shooter with UniFi key cards.
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup: Ringworld Skate, a voxel arena mashup with classic Halo controls.
-- `mac-and-chos/` — Mac-and-chOS: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
+- `Mac-and-chOS/` — Mac-and-chOS: a macOS-style desktop in the browser with Finder, Safari, Spotify, Terminal, full-screen mode, and a persistent filesystem (not a real Apple VM).
 
 ## Contributors
 
@@ -220,7 +220,7 @@ Meta Muse (Raven) is a contributor to all of these apps:
 - `myst-game-guide/` — Myst Game Guide — contributor: Meta Muse
 - `doom/` — DOOM — contributor: Meta Muse
 - `skate-halo-minecraft-mashup/` — SKATE, HALO, Minecraft Mashup — contributor: Meta Muse
-- `mac-and-chos/` — Mac-and-chOS — contributor: Meta Muse
+- `Mac-and-chOS/` — Mac-and-chOS — contributor: Meta Muse
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full list.
 
