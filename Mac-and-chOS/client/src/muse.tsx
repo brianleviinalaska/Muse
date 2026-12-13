@@ -11,15 +11,21 @@ useRef,
 useState,
 type CSSProperties,
 type FormEvent,
+type ReactNode,
 } from "react";
 import {
 AudioLines,
+Check,
 Keyboard,
+Link2,
+Mail,
 Mic,
 MicOff,
+Music2,
 Phone,
 PhoneOff,
 Play,
+RefreshCw,
 Send,
 Trash2,
 Volume2,
@@ -29,15 +35,16 @@ X,
 import { api } from "./api";
 import { actionFields } from "./shims";
 import {
-  APPS,
-  CLOCK_KEY,
-  dispatchAppCommand,
-  parseClockStore,
-  useAppCommand,
-  writeClockStore,
-  type AppId,
-  type AppProps,
-  type OS,
+APPS,
+CLOCK_KEY,
+SiriOrb,
+dispatchAppCommand,
+parseClockStore,
+useAppCommand,
+writeClockStore,
+type AppId,
+type AppProps,
+type OS,
 } from "./os";
 
 const FIELDS = actionFields();
@@ -50,20 +57,7 @@ export interface ChatMessage {
 // Siri-style orb: the Muse app and Raven call wear Siri's colorful
 // swirling sphere, so Muse looks like the Siri app throughout.
 export function RavenAvatar({ size = 44, pulse = false }: { size?: number; pulse?: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={`relative block shrink-0 rounded-full shadow-[0_10px_28px_rgba(0,0,0,0.45),inset_0_2px_6px_rgba(255,255,255,0.75),inset_0_-6px_14px_rgba(0,0,0,0.35)] ring-1 ring-white/35 ${
-        pulse ? "animate-pulse" : ""
-      }`}
-      style={{
-        width: size,
-        height: size,
-        background:
-          "radial-gradient(circle at 32% 28%, rgba(255,255,255,0.95) 0%, rgba(255,255,255,0) 42%), conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
-      }}
-    />
-  );
+  return <SiriOrb size={size} pulse={pulse} />;
 }
 
 async function askRaven(
@@ -1483,6 +1477,200 @@ function recognitionCtor(): (new () => RecognitionLike) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+// ---------------- Link Raven: the connectors tab ----------------
+//
+// Just the connectors Raven is linked through, with their real status
+// in this desktop: Gmail (Mail) and Spotify, both Brian's account
+// only. Connecting happens in Muse — the Connect button opens the
+// real Muse connector page; this tab never asks for a password.
+
+type ConnectorStatus = Awaited<ReturnType<typeof api.getConnectorStatus>>;
+
+function LinkRavenPanel({
+  os,
+  openApp,
+  onClose,
+}: {
+  os: OS;
+  openApp: (app: AppId, opts?: { path?: string; pane?: string }) => void;
+  onClose: () => void;
+}) {
+  const [status, setStatus] = useState<ConnectorStatus | null>(null);
+  const [error, setError] = useState("");
+  const [syncing, setSyncing] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api.getConnectorStatus({ token: os.sessionToken }));
+      setError("");
+    } catch {
+      setError("Couldn't check connector status — try Refresh.");
+    }
+  }, [os.sessionToken]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const refresh = async () => {
+    setSyncing(true);
+    try {
+      await Promise.allSettled([
+        api.refreshGmailMail({ token: os.sessionToken }),
+        api.refreshSpotifyLibrary({ token: os.sessionToken }),
+      ]);
+      await load();
+      // The syncs run in the background; check once more shortly.
+      setTimeout(() => void load(), 6000);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const open = (app: AppId) => {
+    onClose();
+    openApp(app);
+  };
+
+  const synced = status?.gmail.syncedAt
+    ? new Date(status.gmail.syncedAt).toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : "";
+
+  const rows: Array<{
+    name: string;
+    icon: ReactNode;
+    tile: string;
+    detail: string;
+    linked: boolean | null;
+    action: ReactNode;
+  }> = [
+    {
+      name: "Gmail",
+      icon: <Mail size={19} />,
+      tile: "bg-[#ea4335]",
+      linked: status ? status.isOwner && status.gmail.connected : null,
+      detail: !status
+        ? "Checking…"
+        : !status.isOwner
+          ? "Brian's account only — Mail here stays local"
+          : status.gmail.connected
+            ? `Linked${status.gmail.email ? ` as ${status.gmail.email}` : ""} — Mail is your real inbox${synced ? ` · synced ${synced}` : ""}`
+            : "Not linked yet — connect it and Mail becomes your real Gmail",
+      action:
+        status?.isOwner && !status.gmail.connected ? (
+          <a
+            href="https://agent.meta.ai/connectors/connect/gmail"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Connect Gmail"
+            className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12.5px] font-semibold text-black transition active:scale-95"
+          >
+            Connect
+          </a>
+        ) : (
+          <button
+            type="button"
+            aria-label="Open Mail"
+            onClick={() => open("mail")}
+            className="shrink-0 rounded-full bg-white/20 px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-white/30 active:scale-95"
+          >
+            Open Mail
+          </button>
+        ),
+    },
+    {
+      name: "Spotify",
+      icon: <Music2 size={19} />,
+      tile: "bg-[#1db954]",
+      linked: status ? status.isOwner && status.spotify.linked : null,
+      detail: !status
+        ? "Checking…"
+        : !status.isOwner
+          ? "Brian's account only — your own likes and playlists stay here"
+          : status.spotify.linked
+            ? `Linked — ${status.spotify.playlists} playlists · ${status.spotify.liked} Liked Songs in the Spotify app`
+            : "Not linked yet — open Spotify and refresh to sync your library",
+      action: (
+        <button
+          type="button"
+          aria-label="Open Spotify"
+          onClick={() => open("spotify")}
+          className="shrink-0 rounded-full bg-white/20 px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-white/30 active:scale-95"
+        >
+          Open Spotify
+        </button>
+      ),
+    },
+  ];
+
+  return (
+    <div
+      className="mt-4 max-h-[44dvh] w-full overflow-y-auto text-left"
+      aria-label="Link Raven connectors"
+    >
+      <div className="flex items-center justify-between px-1">
+        <p className="text-[12px] font-semibold uppercase tracking-wide text-white/60">
+          Connectors
+        </p>
+        <button
+          type="button"
+          aria-label="Refresh connector status"
+          onClick={() => void refresh()}
+          disabled={syncing}
+          className="flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-white/25 active:scale-95 disabled:opacity-50"
+        >
+          <RefreshCw size={12} className={syncing ? "animate-spin" : ""} />
+          {syncing ? "Syncing…" : "Refresh"}
+        </button>
+      </div>
+      <div className="mt-2 overflow-hidden rounded-2xl bg-black/25">
+        {rows.map((row, i) => (
+          <div
+            key={row.name}
+            className={`flex items-center gap-3 px-3.5 py-3 ${i > 0 ? "border-t border-white/10" : ""}`}
+          >
+            <span
+              aria-hidden
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-white ${row.tile}`}
+            >
+              {row.icon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight">
+                {row.name}
+                {row.linked && (
+                  <span className="flex items-center gap-0.5 rounded-full bg-[#30d158]/25 px-1.5 py-px text-[10.5px] font-semibold text-[#7ee2a0]">
+                    <Check size={11} /> Linked
+                  </span>
+                )}
+              </p>
+              <p className="mt-0.5 text-[12px] leading-snug text-white/65">
+                {row.detail}
+              </p>
+            </div>
+            {row.action}
+          </div>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="mt-2 px-1 text-[12px] font-medium text-[#ff9f0a]">
+          {error}
+        </p>
+      )}
+      <p className="mt-3 px-1 text-[12px] leading-snug text-white/55">
+        {status?.isOwner
+          ? "Other connectors are linked and managed in Muse — Raven uses them in your main chat. Inside this desktop, Gmail and Spotify are the linked ones shown here."
+          : "Connectors are linked in Muse, not inside this desktop — Raven uses them in your main Muse chat."}
+      </p>
+    </div>
+  );
+}
+
 export function RavenCall({
   os,
   onClose,
@@ -1503,6 +1691,8 @@ export function RavenCall({
   const [transcript, setTranscript] = useState<ChatMessage[]>([]);
   const [voiceNote, setVoiceNote] = useState("");
   const [showVoice, setShowVoice] = useState(false);
+  // Siri app tabs: the call itself, and Link Raven (the connectors tab).
+  const [tab, setTab] = useState<"call" | "link">("call");
   // Raven speaks in the voice chosen in voice settings (per account).
   const voicePrefsRef = useRef(loadVoicePrefs(os));
   voicePrefsRef.current = loadVoicePrefs(os);
@@ -1916,6 +2106,41 @@ export function RavenCall({
           {statusText}
         </p>
 
+        {/* Tabs: Call | Link Raven (connectors) */}
+        <div
+          role="tablist"
+          aria-label="Siri tabs"
+          className="mt-4 flex w-full rounded-full bg-black/30 p-1"
+        >
+          {(
+            [
+              { id: "call", label: "Call", icon: <Phone size={14} /> },
+              { id: "link", label: "Link Raven", icon: <Link2 size={14} /> },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              aria-label={t.id === "link" ? "Link Raven tab" : "Call tab"}
+              onClick={() => setTab(t.id)}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-[13px] font-semibold transition active:scale-95 ${
+                tab === t.id
+                  ? "bg-white text-black shadow-[0_2px_10px_rgba(0,0,0,0.35)]"
+                  : "text-white/75 hover:text-white"
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "link" ? (
+          <LinkRavenPanel os={os} openApp={openApp} onClose={endCall} />
+        ) : (
+          <>
         {/* Waveform */}
         <div aria-hidden className="mt-4 flex h-8 items-center gap-[3px]">
           {Array.from({ length: 24 }).map((_, i) => (
@@ -2002,6 +2227,9 @@ export function RavenCall({
           </form>
         )}
 
+          </>
+        )}
+
         <div className="mt-6 flex items-center gap-3 sm:gap-5">
           <div className="flex flex-col items-center gap-1.5">
             <button
@@ -2072,9 +2300,9 @@ export function RavenCall({
           </div>
         </div>
         <p className="mt-5 text-center text-[11.5px] leading-snug text-white/55">
-          Audio only — no camera. Just talk: “Play Taylor Swift”, “Set a
-          timer for 10 minutes”, “Message Sam saying I'm on my way”. Tap
-          Raven anytime to interrupt.
+          {tab === "link"
+            ? "Link Raven is just the connectors tab — what's linked, and where to connect more. The call keeps running; tap Call to go back."
+            : "Audio only — no camera. Just talk: “Play Taylor Swift”, “Set a timer for 10 minutes”, “Message Sam saying I'm on my way”. Tap Raven anytime to interrupt."}
         </p>
       </div>
     </div>

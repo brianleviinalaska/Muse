@@ -387,16 +387,24 @@ export function WeatherApp({ os }: AppProps) {
   const [loading, setLoading] = useState(false);
   const [addQuery, setAddQuery] = useState("");
 
-  const load = useCallback(async (q: string) => {
-    setLoading(true);
-    try {
-      setData(await api.getWeather({ query: q }));
-    } catch {
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const wifiOn = (os.settings["wifi"] ?? "on") === "on";
+  const load = useCallback(
+    async (q: string) => {
+      if (!wifiOn) {
+        setData(null);
+        return;
+      }
+      setLoading(true);
+      try {
+        setData(await api.getWeather({ query: q }));
+      } catch {
+        setData(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [wifiOn],
+  );
 
   useEffect(() => {
     void load(active);
@@ -464,9 +472,13 @@ export function WeatherApp({ os }: AppProps) {
           </p>
         ) : !data?.ok ? (
           <div className="py-10 text-center">
-            <p className="text-[16px] font-semibold">Weather unavailable</p>
+            <p className="text-[16px] font-semibold">
+              {wifiOn ? "Weather unavailable" : "Wi-Fi is off"}
+            </p>
             <p className="mt-1 text-white/75">
-              Couldn't load conditions for {active} just now.
+              {wifiOn
+                ? `Couldn't load conditions for ${active} just now.`
+                : "Turn Wi-Fi on in Control Center to load weather."}
             </p>
             <button
               type="button"

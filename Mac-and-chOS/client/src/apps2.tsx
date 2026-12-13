@@ -4,14 +4,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Trash2, Upload } from "lucide-react";
 import {
-  CLOCK_KEY,
-  childrenOf,
-  fileAt,
-  parseClockStore,
-  useAppCommand,
-  writeClockStore,
-  type AppProps,
-  type ClockStore,
+CLOCK_KEY,
+childrenOf,
+fileAt,
+parseClockStore,
+useAppCommand,
+writeClockStore,
+type AppProps,
+type ClockStore,
 } from "./os";
 import { ToolbarBtn } from "./apps1";
 import { actionFields } from "./shims";

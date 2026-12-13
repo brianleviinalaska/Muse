@@ -712,6 +712,98 @@ function Squircle({
 
 const svgFill = "absolute inset-0 h-full w-full";
 
+// The Siri orb: a glowing swirling sphere with real depth — dark
+// violet core, saturated color currents sweeping around the rim,
+// a bright heart, top gloss, and a soft colored halo. One component
+// everywhere Siri/Muse appears (Dock, Launchpad, menu bar, call
+// screen) so it stays crisp and identical at every size. The swirl
+// slowly rotates at larger sizes; tiny menu-bar size stays still.
+export function SiriOrb({
+  size = 44,
+  pulse = false,
+}: {
+  size?: number;
+  pulse?: boolean;
+}) {
+  const big = size >= 40;
+  return (
+    <span
+      aria-hidden
+      className={`relative block shrink-0 rounded-full ${pulse ? "mac-siri-breathe" : ""}`}
+      style={{
+        width: size,
+        height: size,
+        background:
+          "radial-gradient(circle at 34% 26%, #4a3a8f 0%, #241457 52%, #0d0626 100%)",
+        boxShadow: [
+          `0 ${Math.max(2, size * 0.14)}px ${Math.max(6, size * 0.42)}px rgba(10,4,40,0.55)`,
+          `0 0 ${Math.max(4, size * 0.38)}px rgba(124,92,255,0.5)`,
+          `0 0 ${Math.max(2, size * 0.16)}px rgba(255,100,170,0.35)`,
+          "inset 0 1px 2px rgba(255,255,255,0.65)",
+          "inset 0 -3px 8px rgba(0,0,24,0.55)",
+          "inset 0 0 0 0.5px rgba(255,255,255,0.4)",
+        ].join(", "),
+      }}
+    >
+      <span className="absolute inset-0 overflow-hidden rounded-full">
+        {/* Color currents sweeping around the sphere */}
+        <span
+          className={`absolute -inset-[18%] rounded-full ${big ? "mac-siri-swirl" : ""}`}
+          style={{
+            background:
+              "conic-gradient(from 205deg, #ff5e8a 0deg, #ff6482 38deg, #bf5af2 92deg, #5e5ce6 142deg, #0a84ff 188deg, #64d2ff 232deg, #30d158 278deg, #ffd60a 322deg, #ff9f0a 348deg, #ff5e8a 360deg)",
+            filter: `blur(${Math.max(1.5, size * 0.09)}px) saturate(1.25)`,
+            opacity: 0.96,
+            WebkitMaskImage:
+              "radial-gradient(circle at 50% 50%, transparent 26%, rgba(0,0,0,0.55) 52%, black 78%)",
+            maskImage:
+              "radial-gradient(circle at 50% 50%, transparent 26%, rgba(0,0,0,0.55) 52%, black 78%)",
+          }}
+        />
+        {/* Bright heart */}
+        <span
+          className="absolute inset-0 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle at 46% 42%, rgba(255,255,255,0.98) 0%, rgba(190,220,255,0.75) 20%, rgba(140,120,255,0.28) 42%, transparent 64%)",
+            mixBlendMode: "screen",
+          }}
+        />
+        {/* Warm/cool counter-lights for depth */}
+        <span
+          className="absolute inset-0 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle at 78% 82%, rgba(48,209,88,0.5) 0%, transparent 46%), radial-gradient(circle at 16% 78%, rgba(255,94,138,0.55) 0%, transparent 48%), radial-gradient(circle at 84% 18%, rgba(100,210,255,0.55) 0%, transparent 44%)",
+            mixBlendMode: "screen",
+          }}
+        />
+        {/* Spherical shading: darkens the rim, keeps the core lit */}
+        <span
+          className="absolute inset-0 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle at 38% 30%, transparent 42%, rgba(4,0,28,0.34) 82%, rgba(2,0,18,0.62) 100%)",
+          }}
+        />
+        {/* Top gloss */}
+        <span
+          className="absolute rounded-full"
+          style={{
+            left: "16%",
+            top: "6%",
+            width: "52%",
+            height: "30%",
+            background:
+              "radial-gradient(ellipse at 50% 50%, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0) 70%)",
+            transform: "rotate(-18deg)",
+          }}
+        />
+      </span>
+    </span>
+  );
+}
+
 export function AppIcon({ app, size = 48 }: { app: AppId; size?: number }) {
   switch (app) {
     case "finder":
@@ -1077,16 +1169,7 @@ export function AppIcon({ app, size = 48 }: { app: AppId; size?: number }) {
           bg="linear-gradient(165deg,#2c2c30 0%,#101012 70%,#000000 130%)"
         >
           <span className="flex h-full w-full items-center justify-center">
-            <span
-              aria-hidden
-              className="block rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.45),inset_0_1px_3px_rgba(255,255,255,0.75),inset_0_-3px_8px_rgba(0,0,0,0.35)]"
-              style={{
-                width: size * 0.72,
-                height: size * 0.72,
-                background:
-                  "radial-gradient(circle at 32% 28%, rgba(255,255,255,0.95) 0%, rgba(255,255,255,0) 42%), conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
-              }}
-            />
+            <SiriOrb size={Math.round(size * 0.74)} />
           </span>
         </Squircle>
       );

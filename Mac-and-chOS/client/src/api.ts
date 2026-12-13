@@ -1271,6 +1271,20 @@ export const api = {
   // Real Gmail sync/send only works in the Muse space (connected
   // Gmail); standalone Mail sends through the real Mail app bridge on
   // Brian's Mac instead. These stubs keep the shapes honest.
+
+  // Link Raven tab (Siri app): connector link status. Real Gmail/Spotify
+  // links live in Muse, so standalone honestly reports not linked;
+  // detail stays owner-only like the Muse space.
+  async getConnectorStatus(args: { token: string }) {
+    const s = load();
+    const account = await sessionAccount(s, args.token ?? "");
+    const isOwner = Boolean(account?.isOwner);
+    return {
+      isOwner,
+      gmail: { connected: false, email: "", syncedAt: "" },
+      spotify: { linked: false, playlists: 0, liked: 0 },
+    };
+  },
   async getGmailMail(_args: { token: string }) {
     return {
       connected: false,

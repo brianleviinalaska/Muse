@@ -3,7 +3,7 @@
 // sound, notifications, lock screen…) — no dead toggles. The account
 // password is set/changed here and stored server-side as a salted hash.
 
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 Accessibility,
@@ -33,7 +33,15 @@ Wifi,
 } from "lucide-react";
 import { api } from "./api";
 import { actionFields } from "./shims";
-import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, type AppProps } from "./os";
+import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, playChime, type AppProps } from "./os";
+import { BluetoothDevices } from "./bluetooth";
+import {
+getMirrorStream,
+mirrorActive,
+onMirrorChange,
+startMirroring,
+stopMirroring,
+} from "./devices";
 
 const FIELDS = actionFields();
 
@@ -294,71 +302,29 @@ function PaneBody({
             <Row label="Wi-Fi" sub={on("wifi") ? `Connected to ${s["wifiNetwork"] ?? "HomeNetwork"}` : "Off"}>
               <Toggle label="Wi-Fi" checked={on("wifi")} onChange={setOn("wifi")} />
             </Row>
+            {on("wifi") && (
+              <Row label="Network name" sub="What Control Center and the menu bar show">
+                <input
+                  aria-label="Wi-Fi network name"
+                  value={s["wifiNetwork"] ?? "HomeNetwork"}
+                  onChange={(e) => os.setSetting("wifiNetwork", e.target.value)}
+                  className="h-[28px] w-44 rounded-md bg-black/8 px-2.5 text-right outline-none dark:bg-white/10"
+                />
+              </Row>
+            )}
           </Group>
-          {on("wifi") && (
-            <Group title="My Networks">
-              {[s["wifiNetwork"] ?? "HomeNetwork", "Bethel Church", "Fairbanks Library"].map(
-                (net, i) => (
-                  <Row
-                    key={net}
-                    label={net}
-                    sub={i === 0 ? "Connected" : undefined}
-                    onClick={() => {
-                      os.setSetting("wifiNetwork", net);
-                      os.notify("Wi-Fi", `Connected to ${net}.`);
-                    }}
-                  >
-                    <Wifi size={15} className="text-[var(--win-dim)]" />
-                  </Row>
-                ),
-              )}
-            </Group>
-          )}
           <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
-            Turning Wi-Fi off takes Safari offline, just like a real Mac.
+            Turning Wi-Fi off takes Safari and Weather offline and updates
+            Control Center and the menu bar, just like a real Mac. A browser
+            desktop can't scan for real networks, so the name above is your
+            saved label for the connection you're on.
           </p>
         </>
       );
     case "bluetooth":
-      return (
-        <Group>
-          <Row label="Bluetooth" sub={on("bluetooth") ? "On — discoverable as “Brian's Mac-and-chOS”" : "Off"}>
-            <Toggle label="Bluetooth" checked={on("bluetooth")} onChange={setOn("bluetooth")} />
-          </Row>
-          <Row
-            label="Devices"
-            sub={on("bluetooth") ? "No devices connected" : "Turn Bluetooth on to connect devices"}
-          />
-        </Group>
-      );
+      return <BluetoothPane os={os} />;
     case "network":
-      return (
-        <>
-          <Group>
-            <Row
-              label="Wi-Fi"
-              sub={on("wifi") ? `Connected to ${s["wifiNetwork"] ?? "HomeNetwork"}` : "Off"}
-              onClick={() => goPane("wifi")}
-            >
-              <span className={`h-2.5 w-2.5 rounded-full ${on("wifi") ? "bg-[#34c759]" : "bg-[#ff453a]"}`} />
-            </Row>
-            <Row label="Bluetooth" sub={on("bluetooth") ? "On" : "Off"} onClick={() => goPane("bluetooth")}>
-              <span className={`h-2.5 w-2.5 rounded-full ${on("bluetooth") ? "bg-[#34c759]" : "bg-[#8e8e93]"}`} />
-            </Row>
-          </Group>
-          <Group title="Details">
-            <Row label="IP address">
-              <span className="text-[var(--win-dim)]">{on("wifi") ? "192.168.1.42" : "—"}</span>
-            </Row>
-            <Row label="Router">
-              <span className="text-[var(--win-dim)]">{on("wifi") ? "192.168.1.1" : "—"}</span>
-            </Row>
-            <Row label="DNS">
-              <span className="text-[var(--win-dim)]">{on("wifi") ? "1.1.1.1" : "—"}</span>
-            </Row>
-          </Group>
-        </>
-      );
+      return <NetworkPane os={os} goPane={goPane} />;
     case "notifications":
       return (
         <>
@@ -407,8 +373,16 @@ function PaneBody({
               />
             </Row>
           </Group>
+          <Group>
+            <Row
+              label="Play test sound"
+              sub="Hear the current output volume"
+              onClick={() => playChime()}
+            />
+          </Group>
           <p className="px-1 text-[12px] text-[var(--win-dim)]">
-            This is the same volume Spotify and Control Center use.
+            This is the same volume Control Center, Spotify, and every app
+            on this desktop use — change it anywhere and it changes everywhere.
           </p>
         </>
       );
@@ -495,6 +469,12 @@ function PaneBody({
           </Row>
           <Row label="Show Spotlight in menu bar">
             <Toggle label="Show Spotlight in menu bar" checked={on("ccShowSpotlight")} onChange={setOn("ccShowSpotlight")} />
+          </Row>
+          <Row label="Show Bluetooth in menu bar">
+            <Toggle label="Show Bluetooth in menu bar" checked={on("ccShowBluetooth")} onChange={setOn("ccShowBluetooth")} />
+          </Row>
+          <Row label="Show Focus in menu bar" sub="Moon icon while Do Not Disturb is on">
+            <Toggle label="Show Focus in menu bar" checked={on("ccShowFocus")} onChange={setOn("ccShowFocus")} />
           </Row>
         </Group>
       );
@@ -587,6 +567,7 @@ function PaneBody({
             <Row label="Night Shift" sub="Warm the screen colors after dark">
               <Toggle label="Night Shift" checked={on("nightShift", "off")} onChange={setOn("nightShift")} />
             </Row>
+            <MirrorRow os={os} />
             <Row label="Resolution">
               <span className="text-[var(--win-dim)]">
                 {typeof window !== "undefined" ? `${window.innerWidth} × ${window.innerHeight}` : "—"}
@@ -981,6 +962,35 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
           </p>
         </div>
       </Group>
+      <Group title="AirDrop & Handoff">
+        <Row
+          label="AirDrop"
+          sub="Who can send you files — same switch as Control Center"
+        >
+          <Segmented
+            label="AirDrop"
+            value={
+              (s["airdrop"] === "everyone"
+                ? "everyone"
+                : s["airdrop"] === "contacts" || s["airdrop"] === "on"
+                  ? "contacts"
+                  : "off") as "off" | "contacts" | "everyone"
+            }
+            options={[
+              { value: "off", label: "Off" },
+              { value: "contacts", label: "Contacts Only" },
+              { value: "everyone", label: "Everyone" },
+            ]}
+            onChange={(v) => os.setSetting("airdrop", v)}
+          />
+        </Row>
+        <Row
+          label="Handoff"
+          sub="Needs your real Apple devices signed into the same Apple Account — a browser desktop can't hand off"
+        >
+          <span className="text-[var(--win-dim)]">Unavailable here</span>
+        </Row>
+      </Group>
       <Group>
         <Row
           label="Software Update"
@@ -1015,6 +1025,189 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
           </span>
         </Row>
       </Group>
+    </>
+  );
+}
+
+// Settings > Bluetooth: same toggle, paired list, and pairing flow as
+// Control Center (shared component + shared per-account settings).
+function BluetoothPane({ os }: { os: AppProps["os"] }) {
+  const on = (os.settings["bluetooth"] ?? "on") === "on";
+  return (
+    <>
+      <Group>
+        <Row
+          label="Bluetooth"
+          sub={
+            on
+              ? "On — pair real nearby devices from here or Control Center"
+              : "Off — devices can't connect"
+          }
+        >
+          <Toggle
+            label="Bluetooth"
+            checked={on}
+            onChange={(v) => os.setSetting("bluetooth", v ? "on" : "off")}
+          />
+        </Row>
+      </Group>
+      <Group title="My Devices">
+        <div className="px-3.5 py-2.5">
+          <BluetoothDevices os={os} variant="settings" />
+        </div>
+      </Group>
+      <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
+        Pairing uses your browser's real Bluetooth picker. Connected
+        devices show their battery and services when they expose them.
+        The on/off switch here, in Control Center, and in the menu bar
+        are the same switch.
+      </p>
+    </>
+  );
+}
+
+// Settings > Network: live state shared with Control Center, plus the
+// browser's real connection info where it shares it (no fake IPs).
+function NetworkPane({
+  os,
+  goPane,
+}: {
+  os: AppProps["os"];
+  goPane: (p: string) => void;
+}) {
+  const s = os.settings;
+  const on = (key: string, dflt = "on") => (s[key] ?? dflt) === "on";
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+  const conn = (
+    navigator as Navigator & {
+      connection?: { effectiveType?: string; downlink?: number };
+    }
+  ).connection;
+  return (
+    <>
+      <Group>
+        <Row
+          label="Wi-Fi"
+          sub={on("wifi") ? `Connected to ${s["wifiNetwork"] ?? "HomeNetwork"}` : "Off"}
+          onClick={() => goPane("wifi")}
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${on("wifi") ? "bg-[#34c759]" : "bg-[#ff453a]"}`} />
+        </Row>
+        <Row label="Bluetooth" sub={on("bluetooth") ? "On" : "Off"} onClick={() => goPane("bluetooth")}>
+          <span className={`h-2.5 w-2.5 rounded-full ${on("bluetooth") ? "bg-[#34c759]" : "bg-[#8e8e93]"}`} />
+        </Row>
+        <Row
+          label="AirDrop"
+          sub={
+            s["airdrop"] === "everyone"
+              ? "Everyone"
+              : s["airdrop"] === "contacts" || s["airdrop"] === "on"
+                ? "Contacts Only"
+                : "Off"
+          }
+          onClick={() => goPane("general")}
+        >
+          <span
+            className={`h-2.5 w-2.5 rounded-full ${
+              s["airdrop"] && s["airdrop"] !== "off" ? "bg-[#34c759]" : "bg-[#8e8e93]"
+            }`}
+          />
+        </Row>
+      </Group>
+      <Group title="This Device's Connection">
+        <Row label="Internet">
+          <span className="text-[var(--win-dim)]">
+            {online ? "Online" : "Offline (browser reports no connection)"}
+          </span>
+        </Row>
+        {conn?.effectiveType && (
+          <Row label="Connection type">
+            <span className="text-[var(--win-dim)]">
+              {conn.effectiveType}
+              {conn.downlink ? ` · ~${conn.downlink} Mbps` : ""}
+            </span>
+          </Row>
+        )}
+      </Group>
+      <p className="px-1 text-[12px] leading-relaxed text-[var(--win-dim)]">
+        Wi-Fi, Bluetooth, and AirDrop here are the same switches as
+        Control Center — change one and the other updates immediately.
+      </p>
+    </>
+  );
+}
+
+// Settings > Displays > Screen Mirroring: same shared stream as
+// Control Center.
+function MirrorRow({ os }: { os: AppProps["os"] }) {
+  const [active, setActive] = useState(mirrorActive());
+  const [note, setNote] = useState("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => onMirrorChange(() => setActive(mirrorActive())), []);
+  useEffect(() => {
+    const stream = getMirrorStream();
+    if (active && videoRef.current && stream) {
+      videoRef.current.srcObject = stream;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [active]);
+  void os;
+  return (
+    <>
+      <Row
+        label="Screen Mirroring"
+        sub={active ? "Mirroring — same as Control Center" : "Mirror a screen or window here"}
+      >
+        {active ? (
+          <button
+            type="button"
+            aria-label="Stop screen mirroring"
+            onClick={() => stopMirroring()}
+            className="mac-btn px-3 py-1 font-medium"
+          >
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Start screen mirroring"
+            onClick={() => {
+              setNote("");
+              startMirroring().catch(() =>
+                setNote("Screen sharing was cancelled or blocked by the browser."),
+              );
+            }}
+            className="mac-btn px-3 py-1 font-medium"
+          >
+            Mirror…
+          </button>
+        )}
+      </Row>
+      {active && (
+        <div className="px-3.5 pb-3">
+          <video
+            ref={videoRef}
+            aria-label="Mirrored screen preview"
+            className="aspect-video w-full rounded-[10px] bg-black object-contain"
+            muted
+            playsInline
+          />
+        </div>
+      )}
+      {note && (
+        <p role="status" className="px-3.5 pb-2.5 text-[12px] text-[var(--win-dim)]">
+          {note}
+        </p>
+      )}
     </>
   );
 }

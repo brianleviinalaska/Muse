@@ -27,8 +27,15 @@ Restart, or Shut Down the login screen preselects the remembered
 account with its email prefilled — password still asked. A new
 device starts signed out. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
-Launchpad with an X to exit, Control Center, Notification Center,
-Mission Control, Siri (a real no-video voice call with Raven, Brian's
+Launchpad with an X to exit, a macOS-style Control Center that
+actually works (Wi-Fi, Bluetooth with real Web Bluetooth pairing
+where the browser supports it, AirDrop, Focus, Screen Mirroring,
+brightness, volume, real battery — all mirrored in System Settings
+with shared per-account state), Notification Center,
+Mission Control, Siri (Call and Link Raven tabs — Link Raven is the
+connectors tab showing Gmail/Spotify link status, real in the Muse
+space and honestly not-linked in this standalone copy; Call is a
+real no-video voice call with Raven, Brian's
 Muse assistant — it listens continuously, talks back, tap Raven to
 interrupt, keyboard only if you tap Type; her speaking voice is
 changeable in the Muse app, from device voices and styles like Deep,

@@ -534,3 +534,27 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .mac-wave { animation: none; height: 10px; }
 }
+
+/* Siri orb: slow swirl of the color currents + breathing halo while
+   Raven is being called. */
+@keyframes mac-siri-swirl {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.mac-siri-swirl {
+  animation: mac-siri-swirl 16s linear infinite;
+}
+@keyframes mac-siri-breathe {
+  0%, 100% { transform: scale(1); filter: brightness(1); }
+  50% { transform: scale(1.045); filter: brightness(1.14); }
+}
+.mac-siri-breathe {
+  animation: mac-siri-breathe 1.9s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mac-siri-swirl, .mac-siri-breathe { animation: none; }
+}
+.reduce-motion .mac-siri-swirl,
+.reduce-motion .mac-siri-breathe {
+  animation: none;
+}

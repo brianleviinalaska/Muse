@@ -14,17 +14,18 @@ type ReactNode,
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fileToBase64 } from "./shims";
 import {
-BatteryCharging,
-BatteryFull,
 Bluetooth,
 Maximize, Minimize,
 Minus,
+MonitorUp,
 Moon,
 Plus,
 Power,
 Radio,
 Search,
-SlidersHorizontal,
+Sun,
+Volume2,
+VolumeX,
 Wifi,
 WifiOff,
 X
@@ -34,6 +35,7 @@ import { actionFields } from "./shims";
 import {
 AppIcon,
 INSTALLED_APPS,
+SiriOrb,
 MirroredIcon,
 makeMirroredApp,
 parseAppsImport,
@@ -67,6 +69,14 @@ import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
 import { SafariApp } from "./safari";
 import { SpotifyApp } from "./spotify";
 import { MuseApp, RavenCall } from "./muse";
+import { BluetoothDevices, loadPairedDevices } from "./bluetooth";
+import {
+getMirrorStream,
+mirrorActive,
+onMirrorChange,
+startMirroring,
+stopMirroring,
+} from "./devices";
 import { SettingsApp } from "./settings";
 import { ContactsApp, MailApp, MessagesApp, RemindersApp } from "./apps3";
 import {
@@ -453,20 +463,52 @@ export function App() {
     }).catch(() => {});
   }, []);
 
+  // System volume (Control Center / Settings / Raven) drives every
+  // audio/video element on the desktop, not just Spotify's player.
+  const systemVolume = Number(settings["volume"] ?? 70);
+  useEffect(() => {
+    const apply = () => {
+      document
+        .querySelectorAll<HTMLMediaElement>("audio, video")
+        .forEach((el) => {
+          el.volume = Math.min(1, Math.max(0, systemVolume / 100));
+        });
+    };
+    apply();
+    const mo = new MutationObserver(apply);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [systemVolume]);
+
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const userNameRef = useRef(userName);
   userNameRef.current = userName;
-  const notify = useCallback((title: string, body: string) => {
+  const showToast = useCallback((title: string, body: string) => {
     const toast: Toast = { id: toastIdRef.current++, title, body, at: new Date() };
     setNotifLog((t) => [toast, ...t].slice(0, 20));
-    const s = settingsRef.current;
-    const silenced =
-      (s["notifications"] ?? "on") !== "on" || (s["focus"] ?? "off") === "on";
-    if (silenced) return;
     setToasts((t) => [...t.slice(-2), toast]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== toast.id)), 5200);
   }, []);
+  const notify = useCallback(
+    (title: string, body: string) => {
+      const s = settingsRef.current;
+      const silenced =
+        (s["notifications"] ?? "on") !== "on" || (s["focus"] ?? "off") === "on";
+      if (silenced) {
+        const toast: Toast = {
+          id: toastIdRef.current++,
+          title,
+          body,
+          at: new Date(),
+        };
+        setNotifLog((t) => [toast, ...t].slice(0, 20));
+        return;
+      }
+      showToast(title, body);
+    },
+    [showToast],
+  );
 
   // ---- full-screen mode ----
   // The desktop normally sits in a black frame (12px bezel, rounded
@@ -480,12 +522,19 @@ export function App() {
   // browser full screen on the desktop element; where the browser
   // allows it, it takes over seamlessly with the same edge-to-edge
   // layout, and where it doesn't, the maximized layout is already on.
-  const FS_BEZEL = 12;
+  // A clearly visible frame in windowed mode, so full screen is an
+  // unmistakable change (edge-to-edge) rather than a subtle one.
+  const FS_BEZEL = "clamp(12px, 2.4vmin, 22px)";
+  const bezelPx = () =>
+    Math.min(
+      22,
+      Math.max(12, Math.min(window.innerWidth, window.innerHeight) * 0.024),
+    );
   const desktopRef = useRef<HTMLDivElement | null>(null);
   const fsFallbackRef = useRef(false);
   const fsWantedRef = useRef(false);
   const refitMaximized = useCallback((fullscreen: boolean) => {
-    const inset = fullscreen ? 0 : FS_BEZEL;
+    const inset = fullscreen ? 0 : bezelPx();
     requestAnimationFrame(() => {
       setWindows((ws) =>
         ws.map((w) =>
@@ -534,6 +583,7 @@ export function App() {
       fsFallbackRef.current = false;
       setFsFallback(false);
       void document.exitFullscreen().catch(() => {});
+      showToast("Full Screen off", "Back to the framed desktop.");
       return;
     }
     if (fsFallbackRef.current) {
@@ -541,6 +591,7 @@ export function App() {
       fsFallbackRef.current = false;
       setFsFallback(false);
       refitMaximized(false);
+      showToast("Full Screen off", "Back to the framed desktop.");
       return;
     }
     // Maximized layout first, synchronously, so the change is visible
@@ -563,7 +614,11 @@ export function App() {
     } catch {
       /* maximized layout already engaged */
     }
-  }, [refitMaximized]);
+    showToast(
+      "Full Screen on",
+      "The desktop now fills the whole window. Press Esc or the full-screen button to exit.",
+    );
+  }, [refitMaximized, showToast]);
 
   // Esc exits full screen (maximized layout or real). Browsers usually
   // consume Esc for real full screen themselves; handling it here too
@@ -1343,7 +1398,7 @@ export function App() {
       style={{
         width: "100dvw",
         height: "100dvh",
-        padding: isFullscreen ? 0 : 12,
+        padding: isFullscreen ? 0 : FS_BEZEL,
         transition: "padding 0.25s ease",
       }}
     >
@@ -1479,10 +1534,14 @@ export function App() {
             now={now}
             battery={battery}
             wifiOn={(settings["wifi"] ?? "on") === "on"}
+            bluetoothOn={(settings["bluetooth"] ?? "on") === "on"}
+            focusOn={(settings["focus"] ?? "off") === "on"}
             clock24={(settings["clock24"] ?? "off") === "on"}
             showWifi={(settings["ccShowWifi"] ?? "on") === "on"}
             showBattery={(settings["ccShowBattery"] ?? "on") === "on"}
             showSpotlight={(settings["ccShowSpotlight"] ?? "on") === "on"}
+            showBluetooth={(settings["ccShowBluetooth"] ?? "on") === "on"}
+            showFocus={(settings["ccShowFocus"] ?? "on") === "on"}
             openMenu={openMenu}
             setOpenMenu={setOpenMenu}
             isFullscreen={isFullscreen}
@@ -1618,6 +1677,7 @@ export function App() {
             <ControlCenter
               os={liveOs}
               dark={dark}
+              battery={battery}
               onClose={() => setOverlay(null)}
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}
@@ -3188,16 +3248,49 @@ function buildMenuItems(
   }
 }
 
+// macOS-style battery: outline + nub, fill proportional to the real
+// level, red when low, bolt while charging.
+function BatteryGlyph({ level, charging }: { level: number; charging: boolean }) {
+  const fillW = Math.max(1.5, (Math.min(100, Math.max(0, level)) / 100) * 17);
+  const color = charging ? "#30d158" : level <= 20 ? "#ff453a" : "currentColor";
+  return (
+    <svg width="27" height="13" viewBox="0 0 27 13" aria-hidden>
+      <rect x="0.7" y="0.7" width="21.6" height="11.6" rx="3.4" fill="none" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.1" />
+      <path d="M24.6 4.2v4.6a2.6 2.6 0 0 0 0-4.6Z" fill="currentColor" fillOpacity="0.45" />
+      <rect x="2.3" y="2.3" width={fillW} height="8.4" rx="2" fill={color} />
+      {charging && (
+        <path d="M13.4 1.6 9.2 7h2.9l-1.2 4.4L15.4 6h-3l1-4.4Z" fill="#fff" stroke="rgba(0,0,0,0.25)" strokeWidth="0.5" />
+      )}
+    </svg>
+  );
+}
+
+// The real Control Center menu-bar glyph: two horizontal pill toggles.
+function ControlCenterGlyph() {
+  return (
+    <svg width="17" height="15" viewBox="0 0 17 15" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7">
+      <rect x="1" y="1.6" width="15" height="4.6" rx="2.3" />
+      <circle cx="11.6" cy="3.9" r="1.55" fill="currentColor" stroke="none" />
+      <rect x="1" y="8.8" width="15" height="4.6" rx="2.3" />
+      <circle cx="5.4" cy="11.1" r="1.55" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function MenuBar({
   dark,
   activeApp,
   now,
   battery,
   wifiOn,
+  bluetoothOn,
+  focusOn,
   clock24,
   showWifi,
   showBattery,
   showSpotlight,
+  showBluetooth,
+  showFocus,
   openMenu,
   setOpenMenu,
   isFullscreen,
@@ -3213,10 +3306,14 @@ function MenuBar({
   now: Date;
   battery: { level: number; charging: boolean } | null;
   wifiOn: boolean;
+  bluetoothOn: boolean;
+  focusOn: boolean;
   clock24: boolean;
   showWifi: boolean;
   showBattery: boolean;
   showSpotlight: boolean;
+  showBluetooth: boolean;
+  showFocus: boolean;
   openMenu: string | null;
   setOpenMenu: (m: string | null) => void;
   isFullscreen: boolean;
@@ -3290,39 +3387,79 @@ function MenuBar({
         {MENU_NAMES.map((m) => barBtn(m, m))}
       </div>
       <span className="flex-1" />
+      {focusOn && showFocus && (
+        <button
+          type="button"
+          aria-label="Focus on — open Control Center"
+          title="Focus is on — notifications are silenced"
+          onClick={(e) => { e.stopPropagation(); onControl(); }}
+          className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+        >
+          <Moon size={14} fill="currentColor" strokeWidth={1.6} />
+        </button>
+      )}
       {battery && (
-        <span className="hidden items-center gap-1 px-1.5 text-[12.5px] tabular-nums md:flex" title="Battery">
+        <button
+          type="button"
+          aria-label={`Battery ${battery.level}%${battery.charging ? ", charging" : ""} — open Control Center`}
+          title={`Battery: ${battery.level}%${battery.charging ? " (charging)" : ""}`}
+          onClick={(e) => { e.stopPropagation(); onControl(); }}
+          className={`hidden items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] tabular-nums md:flex ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+        >
           {showBattery && `${battery.level}%`}
-          {battery.charging ? <BatteryCharging size={21} strokeWidth={1.6} /> : <BatteryFull size={21} strokeWidth={1.6} />}
-        </span>
+          <BatteryGlyph level={battery.level} charging={battery.charging} />
+        </button>
+      )}
+      {showBluetooth && (
+      <button
+        type="button"
+        aria-label={bluetoothOn ? "Bluetooth on — open Control Center" : "Bluetooth off — open Control Center"}
+        title={bluetoothOn ? "Bluetooth: On" : "Bluetooth: Off"}
+        onClick={(e) => { e.stopPropagation(); onControl(); }}
+        className={`hidden h-[26px] items-center rounded-[5px] px-1.5 sm:flex ${bluetoothOn ? "" : "opacity-45"} ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+      >
+        <Bluetooth size={15} strokeWidth={2.1} />
+      </button>
       )}
       {showWifi && (
-        <span className="flex items-center px-1.5" title={wifiOn ? "Wi-Fi on" : "Wi-Fi off"}>
+        <button
+          type="button"
+          aria-label={wifiOn ? "Wi-Fi on — open Control Center" : "Wi-Fi off — open Control Center"}
+          title={wifiOn ? "Wi-Fi: On" : "Wi-Fi: Off"}
+          onClick={(e) => { e.stopPropagation(); onControl(); }}
+          className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${wifiOn ? "" : "opacity-45"} ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+        >
           {wifiOn ? <Wifi size={16} strokeWidth={2.1} /> : <WifiOff size={16} strokeWidth={2.1} />}
-        </span>
+        </button>
       )}
       <button
         type="button"
         aria-label={isFullscreen ? "Exit full screen" : "Enter full screen"}
+        aria-pressed={isFullscreen}
         title={isFullscreen ? "Exit Full Screen (⌃⌘F)" : "Enter Full Screen (⌃⌘F)"}
         onClick={(e) => {
           e.stopPropagation();
           onToggleFullscreen();
         }}
-        className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
+        className={`flex h-[26px] min-w-[34px] items-center justify-center rounded-[5px] px-2 ${
+          isFullscreen
+            ? dark ? "bg-white/28" : "bg-black/14"
+            : dark ? "hover:bg-white/14" : "hover:bg-black/8"
+        }`}
       >
         {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
       </button>
       <button
         type="button"
         aria-label="Control Center"
+        title="Control Center"
         onClick={(e) => {
           e.stopPropagation();
           onControl();
         }}
         className={`flex h-[26px] items-center rounded-[5px] px-2 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
       >
-        <SlidersHorizontal size={15} strokeWidth={2.1} />
+        <ControlCenterGlyph />
       </button>
       {showSpotlight && (
         <button
@@ -3347,14 +3484,7 @@ function MenuBar({
         }}
         className={`flex h-[26px] items-center rounded-[5px] px-1.5 ${dark ? "hover:bg-white/14" : "hover:bg-black/8"}`}
       >
-        <span
-          aria-hidden
-          className="block h-[17px] w-[17px] rounded-full shadow-[inset_0_1px_2px_rgba(255,255,255,0.7)]"
-          style={{
-            background:
-              "conic-gradient(from 210deg, #ff6482, #bf5af2, #0a84ff, #64d2ff, #30d158, #ffd60a, #ff6482)",
-          }}
-        />
+        <SiriOrb size={18} />
       </button>
       <button
         type="button"
@@ -3757,109 +3887,327 @@ function MirroredAppWindow({ os, win, close }: AppProps) {
 function ControlCenter({
   os,
   dark,
+  battery,
   onClose,
   isFullscreen,
   onToggleFullscreen,
 }: {
   os: OS;
   dark: boolean;
+  battery: { level: number; charging: boolean } | null;
   onClose: () => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }) {
+  const [expanded, setExpanded] = useState<"bluetooth" | "mirror" | null>(null);
+  const [mirrorOn, setMirrorOn] = useState(mirrorActive());
+  const [mirrorNote, setMirrorNote] = useState("");
+  const mirrorVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => onMirrorChange(() => setMirrorOn(mirrorActive())), []);
+  useEffect(() => {
+    const stream = getMirrorStream();
+    if (expanded === "mirror" && mirrorVideoRef.current && stream) {
+      mirrorVideoRef.current.srcObject = stream;
+      void mirrorVideoRef.current.play().catch(() => {});
+    }
+  }, [expanded, mirrorOn]);
+
   const toggle = (key: string, dflt = "on") => {
     const on = (os.settings[key] ?? dflt) === "on";
     os.setSetting(key, on ? "off" : "on");
+    return !on;
   };
-  const tile = (key: string, label: string, icon: ReactNode, sub: string, dflt = "on") => {
-    const on = (os.settings[key] ?? dflt) === "on";
-    return (
-      <button
-        type="button"
-        aria-label={`${label} ${on ? "on" : "off"}`}
-        onClick={() => toggle(key, dflt)}
-        className="flex items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
-      >
-        <span
-          className={`flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] ${
-            on ? "bg-[#0a84ff]" : "bg-[#8e8e93]"
-          }`}
-        >
-          {icon}
-        </span>
-        <span className="min-w-0">
-          <span className="block truncate text-[13px] font-semibold">{label}</span>
-          <span className="block truncate text-[11px] opacity-60">{on ? sub : "Off"}</span>
-        </span>
-      </button>
-    );
+  const isOn = (key: string, dflt = "on") => (os.settings[key] ?? dflt) === "on";
+
+  const card =
+    "rounded-[20px] bg-black/6 dark:bg-white/10 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.18)]";
+  const roundIcon = (on: boolean, color = "#0a84ff") =>
+    `flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_2px_6px_rgba(0,0,0,0.22)] transition-colors ${
+      on ? "" : "bg-[#8e8e93]"
+    }`;
+  const roundStyle = (on: boolean, color = "#0a84ff") =>
+    on ? { background: color } : undefined;
+
+  // Connectivity rows (Wi-Fi / Bluetooth / AirDrop), like real macOS.
+  const connRow = (
+    label: string,
+    icon: ReactNode,
+    sub: string,
+    on: boolean,
+    onClick: () => void,
+    color = "#0a84ff",
+  ) => (
+    <button
+      type="button"
+      aria-label={`${label}: ${sub}`}
+      aria-pressed={on}
+      onClick={onClick}
+      className="flex w-full items-center gap-2.5 rounded-[14px] px-2 py-[7px] text-left transition hover:bg-black/6 dark:hover:bg-white/10"
+    >
+      <span className={roundIcon(on, color)} style={roundStyle(on, color)}>
+        {icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate text-[13px] font-semibold leading-tight">{label}</span>
+        <span className="block truncate text-[11px] leading-tight opacity-60">{sub}</span>
+      </span>
+    </button>
+  );
+
+  const bigTile = (
+    label: string,
+    icon: ReactNode,
+    sub: string,
+    on: boolean,
+    onClick: () => void,
+    color = "#5e5ce6",
+  ) => (
+    <button
+      type="button"
+      aria-label={`${label}: ${sub}`}
+      aria-pressed={on}
+      onClick={onClick}
+      className={`${card} flex items-center gap-2.5 p-3 text-left transition hover:bg-black/9 dark:hover:bg-white/13`}
+    >
+      <span className={roundIcon(on, color)} style={roundStyle(on, color)}>
+        {icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate text-[13px] font-semibold leading-tight">{label}</span>
+        <span className="block truncate text-[11px] leading-tight opacity-60">{sub}</span>
+      </span>
+    </button>
+  );
+
+  const airdropRaw = os.settings["airdrop"] ?? "off";
+  const airdropMode =
+    airdropRaw === "everyone" ? "everyone" : airdropRaw === "off" ? "off" : "contacts";
+  const cycleAirdrop = () => {
+    const next =
+      airdropMode === "off" ? "contacts" : airdropMode === "contacts" ? "everyone" : "off";
+    os.setSetting("airdrop", next);
   };
+
+  const startMirror = async () => {
+    setMirrorNote("");
+    try {
+      await startMirroring();
+      setExpanded("mirror");
+    } catch {
+      setMirrorNote(
+        "Screen sharing was cancelled or blocked — allow it in the browser picker to mirror.",
+      );
+      setExpanded("mirror");
+    }
+  };
+
+  const brightness = Number(os.settings["brightness"] ?? 100);
+  const volume = Number(os.settings["volume"] ?? 70);
 
   return (
     <div
-      className="mac-menu absolute right-2.5 top-[37px] z-[190] w-[min(332px,92vw)] !rounded-[26px] p-3"
+      className="mac-menu absolute right-2.5 top-[37px] z-[190] max-h-[calc(100dvh-110px)] w-[min(348px,94vw)] overflow-y-auto !rounded-[26px] p-3"
       onClick={(e) => e.stopPropagation()}
+      aria-label="Control Center panel"
     >
       <div className="grid grid-cols-2 gap-2.5">
-        {tile("wifi", "Wi-Fi", <Wifi size={17} />, os.settings["wifiNetwork"] ?? "HomeNetwork")}
-        {tile("bluetooth", "Bluetooth", <Bluetooth size={17} />, "On")}
-        {tile("airdrop", "AirDrop", <Radio size={17} />, "Contacts Only", "off")}
-        {tile("focus", "Focus", <Moon size={17} />, "Do Not Disturb", "off")}
+        {/* Connectivity cluster */}
+        <div className={`${card} p-1.5`}>
+          {connRow(
+            "Wi-Fi",
+            isOn("wifi") ? <Wifi size={17} /> : <WifiOff size={17} />,
+            isOn("wifi") ? (os.settings["wifiNetwork"] ?? "HomeNetwork") : "Off",
+            isOn("wifi"),
+            () => toggle("wifi"),
+          )}
+          {connRow(
+            "Bluetooth",
+            <Bluetooth size={17} />,
+            isOn("bluetooth")
+              ? (loadPairedDevices(os)[0]?.name ?? "On")
+              : "Off",
+            isOn("bluetooth"),
+            () => {
+              // First tap while on expands the device list (like the
+              // real chevron); tapping again turns Bluetooth off.
+              if (isOn("bluetooth") && expanded !== "bluetooth") {
+                setExpanded("bluetooth");
+                return;
+              }
+              const nowOn = toggle("bluetooth");
+              setExpanded(nowOn ? "bluetooth" : null);
+            },
+          )}
+          {connRow(
+            "AirDrop",
+            <Radio size={17} />,
+            airdropMode === "off"
+              ? "Off"
+              : airdropMode === "contacts"
+                ? "Contacts Only"
+                : "Everyone",
+            airdropMode !== "off",
+            cycleAirdrop,
+          )}
+        </div>
+        {/* Focus + mirroring column */}
+        <div className="flex flex-col gap-2.5">
+          {bigTile(
+            "Focus",
+            <Moon size={17} fill="currentColor" />,
+            isOn("focus", "off") ? "Do Not Disturb" : "Off",
+            isOn("focus", "off"),
+            () => toggle("focus", "off"),
+          )}
+          {bigTile(
+            "Screen Mirroring",
+            <MonitorUp size={17} />,
+            mirrorOn ? "Mirroring" : "Off",
+            mirrorOn,
+            () => {
+              if (mirrorOn) setExpanded(expanded === "mirror" ? null : "mirror");
+              else void startMirror();
+            },
+            "#0a84ff",
+          )}
+        </div>
       </div>
-      <button
-        type="button"
-        onClick={() => os.setSetting("appearance", dark ? "light" : "dark")}
-        className="mt-2.5 flex w-full items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
-      >
-        <span className={`flex h-9 w-9 items-center justify-center rounded-full text-white ${dark ? "bg-[#5e5ce6]" : "bg-[#8e8e93]"}`}>
-          <Moon size={17} />
-        </span>
-        <span>
-          <span className="block text-[13px] font-semibold">Dark Mode</span>
-          <span className="block text-[11px] opacity-60">{dark ? "On" : "Off"}</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        aria-label="Full Screen"
-        aria-pressed={isFullscreen}
-        onClick={onToggleFullscreen}
-        className="mt-2.5 flex w-full items-center gap-2.5 rounded-[18px] bg-black/6 p-3 text-left transition hover:bg-black/9 dark:bg-white/10 dark:hover:bg-white/13"
-      >
-        <span className={`flex h-9 w-9 items-center justify-center rounded-full text-white ${isFullscreen ? "bg-[var(--accent)]" : "bg-[#8e8e93]"}`}>
-          {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
-        </span>
-        <span>
-          <span className="block text-[13px] font-semibold">Full Screen</span>
-          <span className="block text-[11px] opacity-60">{isFullscreen ? "On — tap to exit" : "Off — tap to enter"}</span>
-        </span>
-      </button>
-      <div className="mt-2.5 rounded-[18px] bg-black/6 px-3.5 pb-3 pt-2.5 dark:bg-white/10">
-        <p className="mb-1 text-[13px] font-semibold">Display</p>
-        <input
-          aria-label="Display brightness"
-          type="range"
-          min={25}
-          max={100}
-          value={Number(os.settings["brightness"] ?? 100)}
-          onChange={(e) => os.setSetting("brightness", e.target.value)}
-          className="mac-slider w-full"
-          style={{ "--fill": `${((Number(os.settings["brightness"] ?? 100) - 25) / 75) * 100}%` } as CSSProperties}
-        />
+
+      {expanded === "bluetooth" && isOn("bluetooth") && (
+        <div className={`${card} mt-2.5 px-3.5 py-3`}>
+          <p className="mb-1 text-[13px] font-semibold">Bluetooth</p>
+          <BluetoothDevices os={os} variant="panel" />
+        </div>
+      )}
+
+      {expanded === "mirror" && (
+        <div className={`${card} mt-2.5 px-3.5 py-3`}>
+          <p className="text-[13px] font-semibold">Screen Mirroring</p>
+          {mirrorOn ? (
+            <>
+              <video
+                ref={mirrorVideoRef}
+                aria-label="Mirrored screen preview"
+                className="mt-2 aspect-video w-full rounded-[12px] bg-black object-contain"
+                muted
+                playsInline
+              />
+              <p className="mt-1.5 text-[12px] opacity-70">
+                Mirroring the screen you picked. It keeps going if you close this panel.
+              </p>
+              <button
+                type="button"
+                aria-label="Stop mirroring"
+                onClick={() => stopMirroring()}
+                className="mac-btn mt-2 px-3 py-1.5 text-[12.5px] font-medium"
+              >
+                Stop Mirroring
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="mt-0.5 text-[12px] leading-snug opacity-70">
+                {mirrorNote || "Pick a screen or window to mirror it here."}
+              </p>
+              <button
+                type="button"
+                aria-label="Start screen mirroring"
+                onClick={() => void startMirror()}
+                className="mac-btn mt-2 px-3 py-1.5 text-[12.5px] font-medium"
+              >
+                Mirror a screen…
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+        {bigTile(
+          "Dark Mode",
+          <Moon size={17} />,
+          dark ? "On" : "Off",
+          dark,
+          () => os.setSetting("appearance", dark ? "light" : "dark"),
+        )}
+        {bigTile(
+          "Full Screen",
+          isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />,
+          isFullscreen ? "On — tap to exit" : "Off — tap to enter",
+          isFullscreen,
+          onToggleFullscreen,
+          "#0a84ff",
+        )}
       </div>
-      <div className="mt-2.5 rounded-[18px] bg-black/6 px-3.5 pb-3 pt-2.5 dark:bg-white/10">
-        <p className="mb-1 text-[13px] font-semibold">Sound</p>
-        <input
-          aria-label="Sound volume"
-          type="range"
-          min={0}
-          max={100}
-          value={Number(os.settings["volume"] ?? 70)}
-          onChange={(e) => os.setSetting("volume", e.target.value)}
-          className="mac-slider w-full"
-          style={{ "--fill": `${Number(os.settings["volume"] ?? 70)}%` } as CSSProperties}
-        />
+
+      <div className={`${card} mt-2.5 px-3.5 pb-3 pt-2.5`}>
+        <p className="mb-1 flex items-center justify-between text-[13px] font-semibold">
+          Display
+          <span className="text-[11.5px] font-medium tabular-nums opacity-60">{brightness}%</span>
+        </p>
+        <div className="flex items-center gap-2.5">
+          <Sun size={15} className="shrink-0 opacity-60" />
+          <input
+            aria-label="Display brightness"
+            type="range"
+            min={25}
+            max={100}
+            value={brightness}
+            onChange={(e) => os.setSetting("brightness", e.target.value)}
+            className="mac-slider min-w-0 flex-1"
+            style={{ "--fill": `${((brightness - 25) / 75) * 100}%` } as CSSProperties}
+          />
+          <Sun size={19} className="shrink-0 opacity-80" />
+        </div>
       </div>
+      <div className={`${card} mt-2.5 px-3.5 pb-3 pt-2.5`}>
+        <p className="mb-1 flex items-center justify-between text-[13px] font-semibold">
+          Sound
+          <span className="text-[11.5px] font-medium tabular-nums opacity-60">
+            {volume === 0 ? "Muted" : `${volume}%`}
+          </span>
+        </p>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            aria-label={volume === 0 ? "Unmute" : "Mute"}
+            onClick={() => os.setSetting("volume", volume === 0 ? "70" : "0")}
+            className="shrink-0 rounded-full p-0.5 transition hover:bg-black/8 dark:hover:bg-white/12"
+          >
+            {volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+          </button>
+          <input
+            aria-label="Sound volume"
+            type="range"
+            min={0}
+            max={100}
+            value={volume}
+            onChange={(e) => os.setSetting("volume", e.target.value)}
+            className="mac-slider min-w-0 flex-1"
+            style={{ "--fill": `${volume}%` } as CSSProperties}
+          />
+        </div>
+      </div>
+
+      <div className={`${card} mt-2.5 flex items-center gap-2.5 px-3.5 py-3`}>
+        {battery ? (
+          <>
+            <BatteryGlyph level={battery.level} charging={battery.charging} />
+            <span className="text-[13px] font-semibold">
+              Battery {battery.level}%
+              <span className="ml-1.5 text-[11.5px] font-medium opacity-60">
+                {battery.charging ? "Charging" : battery.level <= 20 ? "Low battery" : "On battery"}
+              </span>
+            </span>
+          </>
+        ) : (
+          <span className="text-[12.5px] opacity-70">
+            Battery level isn't reported by this browser.
+          </span>
+        )}
+      </div>
+
       <button type="button" onClick={onClose} className="mt-2 w-full py-1 text-center text-[12px] opacity-60 hover:opacity-100">
         Close
       </button>
