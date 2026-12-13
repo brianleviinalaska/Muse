@@ -709,7 +709,11 @@ export function SafariApp({ os }: AppProps) {
         srcDoc={page.html}
         title={page.title || `Web page: ${hostOf(entry.url)}`}
         className="h-full w-full border-0 bg-white"
-        sandbox="allow-scripts allow-forms allow-popups allow-presentation"
+        // Sandboxed WITHOUT allow-same-origin: fetched third-party HTML
+        // runs in an opaque origin, so a visited site can never reach
+        // this desktop's storage, settings, or action endpoints. Link
+        // clicks still reach Safari via the injected postMessage hook.
+        sandbox="allow-scripts allow-forms allow-presentation"
         allow="fullscreen; autoplay; encrypted-media; picture-in-picture; clipboard-write"
       />,
     );

@@ -901,8 +901,44 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [newEmail, setNewEmail] = useState("");
+  const [emailPassword, setEmailPassword] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [emailBusy, setEmailBusy] = useState(false);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["state"] });
+
+  const submitEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailError("");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
+      setEmailError("Enter a valid email address.");
+      return;
+    }
+    setEmailBusy(true);
+    try {
+      const res = await api.changeEmail({
+        token: os.sessionToken,
+        newEmail: newEmail.trim(),
+        currentPassword: emailPassword,
+      });
+      if (!res.ok) {
+        setEmailError(res.error || "Couldn't change the email.");
+        return;
+      }
+      setNewEmail("");
+      setEmailPassword("");
+      await refresh();
+      os.notify(
+        "Users & Groups",
+        `Email changed. Sign in with ${res.account?.email ?? "your new email"} from now on.`,
+      );
+    } catch {
+      setEmailError("Couldn't change the email. Try again.");
+    } finally {
+      setEmailBusy(false);
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -976,6 +1012,62 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
           </p>
         </div>
       </div>
+
+      <Group title="Email">
+        <form onSubmit={submitEmail} className="space-y-3 p-4">
+          <p className="leading-relaxed text-[var(--win-dim)]">
+            You sign in as <span className="font-medium text-[var(--win-text)]">{os.accountEmail}</span>.
+            Changing it moves your desktop, files, and settings to the new
+            email — sign in with it from then on. No email is sent or
+            verified; this is your local Mac-and-chOS account.
+          </p>
+          <div>
+            <label htmlFor="email-new" className="mb-1 block font-medium">
+              New email
+            </label>
+            <input
+              {...FIELDS.changeEmail.newEmail}
+              id="email-new"
+              aria-label="New email"
+              type="email"
+              autoComplete="email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              placeholder="you@example.com"
+              className={field}
+            />
+          </div>
+          {os.hasPassword && (
+            <div>
+              <label htmlFor="email-password" className="mb-1 block font-medium">
+                Current password
+              </label>
+              <input
+                {...FIELDS.changeEmail.currentPassword}
+                id="email-password"
+                aria-label="Current password for email change"
+                type="password"
+                autoComplete="current-password"
+                value={emailPassword}
+                onChange={(e) => setEmailPassword(e.target.value)}
+                className={field}
+              />
+            </div>
+          )}
+          {emailError && (
+            <p role="alert" className="text-[12.5px] font-medium text-[#ff453a]">
+              {emailError}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={emailBusy}
+            className="rounded-md bg-[var(--accent)] px-4 py-1.5 font-medium text-white disabled:opacity-50"
+          >
+            {emailBusy ? "Saving…" : "Change Email"}
+          </button>
+        </form>
+      </Group>
 
       <Group title={os.hasPassword ? "Change Password" : "Set Password"}>
         <form onSubmit={submit} className="space-y-3 p-4">

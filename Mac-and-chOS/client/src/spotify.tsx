@@ -39,7 +39,7 @@ Volume2,
 VolumeX,
 X,
 } from "lucide-react";
-import type { AppProps } from "./os";
+import { useAppCommand, type AppProps } from "./os";
 import { api } from "./api";
 
 interface Track {
@@ -1452,6 +1452,140 @@ export function SpotifyApp({ os }: AppProps) {
       /* keep generic title */
     }
   };
+
+  // ---- Raven commands ----
+  // "Play Taylor Swift", "pause", "next song", "shuffle my Liked
+  // Songs" from the Muse chat / Siri call land here and really play.
+  const playQuery = async (query: string, shuffleFirst: boolean) => {
+    setQuery(query);
+    setView({ kind: "search" });
+    setSearchState({ kind: "loading" });
+    try {
+      const [tracks, albums, artists] = await Promise.all([
+        searchSongs(query, 25),
+        searchAlbums(query, 12).catch(() => [] as Album[]),
+        searchArtists(query).catch(() => [] as Artist[]),
+      ]);
+      setSearchState({ kind: "done", tracks, albums, artists });
+      if (tracks.length === 0) {
+        os.notify("Spotify", `Couldn't find anything for “${query}”.`);
+        return;
+      }
+      // Best match first: exact title, then exact artist, then the
+      // catalog's own order.
+      const q = query.toLowerCase();
+      const score = (t: Track) =>
+        (t.title.toLowerCase() === q ? 4 : 0) +
+        (t.artist.toLowerCase() === q ? 3 : 0) +
+        (t.title.toLowerCase().includes(q) ? 2 : 0) +
+        (t.artist.toLowerCase().includes(q) ? 1 : 0);
+      const ordered = [...tracks].sort((a, b) => score(b) - score(a));
+      playQueue(ordered, 0, shuffleFirst);
+      const first = ordered[0];
+      if (first)
+        os.notify("Spotify", `Playing “${first.title}” by ${first.artist}.`);
+    } catch {
+      setSearchState({ kind: "error" });
+      os.notify("Spotify", `Couldn't search for “${query}” just now.`);
+    }
+  };
+
+  useAppCommand(os, "spotify", (cmd) => {
+    switch (cmd.action) {
+      case "play":
+        if (cmd.query) void playQuery(cmd.query, Boolean(cmd.shuffle));
+        break;
+      case "search":
+        if (cmd.query) void runSearch(cmd.query);
+        break;
+      case "playLiked": {
+        const tracks = realLiked.length
+          ? realLiked.map(likedToTrack)
+          : liked;
+        if (tracks.length === 0) {
+          os.notify("Spotify", "No Liked Songs here yet to play.");
+          break;
+        }
+        setView({ kind: "liked" });
+        playQueue(tracks, 0, cmd.shuffle !== false);
+        os.notify("Spotify", "Playing your Liked Songs.");
+        break;
+      }
+      case "playPlaylist": {
+        const name = (cmd.query ?? "").toLowerCase();
+        const real = realPlaylists.find(
+          (p) =>
+            p.title.toLowerCase() === name ||
+            p.title.toLowerCase().includes(name),
+        );
+        if (real) {
+          setView({ kind: "realItem", item: real });
+          void playCollectionInFull(real);
+          os.notify("Spotify", `Playing playlist “${real.title}”.`);
+          break;
+        }
+        const local = playlists.find(
+          (p) =>
+            p.name.toLowerCase() === name ||
+            p.name.toLowerCase().includes(name),
+        );
+        if (local && local.tracks.length) {
+          playQueue(local.tracks, 0, Boolean(cmd.shuffle));
+          os.notify("Spotify", `Playing playlist “${local.name}”.`);
+          break;
+        }
+        if (cmd.query) void playQuery(cmd.query, Boolean(cmd.shuffle));
+        break;
+      }
+      case "playSomething": {
+        if (realLiked.length) {
+          playQueue(realLiked.map(likedToTrack), 0, true);
+          os.notify("Spotify", "Shuffling your Liked Songs.");
+        } else if (recent.length) {
+          playQueue(recent, 0, true);
+          os.notify("Spotify", "Playing your recent songs.");
+        } else {
+          void playQuery("top hits", true);
+        }
+        break;
+      }
+      case "pause":
+        if (playing) togglePlay();
+        break;
+      case "resume":
+        if (current && !playing) togglePlay();
+        else if (!current) void playQuery("top hits", true);
+        break;
+      case "next":
+        nextTrack();
+        break;
+      case "previous":
+        prevTrack();
+        break;
+      case "shuffle":
+        setShuffle((s) => !s);
+        os.notify("Spotify", shuffle ? "Shuffle off." : "Shuffle on.");
+        break;
+      default:
+        break;
+    }
+  });
+
+  // Let Raven answer "what's playing?" without opening Spotify.
+  const nowPlayingKey = current ? `${current.id}:${playing}` : "";
+  useEffect(() => {
+    os.setSetting(
+      "app.spotify.nowPlaying",
+      current
+        ? JSON.stringify({
+            title: current.title,
+            artist: current.artist,
+            playing,
+          })
+        : "",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowPlayingKey]);
 
   const fmt = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;

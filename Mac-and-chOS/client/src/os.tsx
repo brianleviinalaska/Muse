@@ -1,6 +1,6 @@
 // Shared OS layer: types, app registry, wallpapers, helpers, and app icons.
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 // Golden Gate wallpaper: the per-app ZIP includes the real photo. This
 // GitHub copy is text-only, so it uses a muted gradient stand-in.
 const goldenGateArt =
@@ -408,6 +408,149 @@ export interface AppProps {
   os: OS;
   win: WinState;
   close: () => void;
+}
+
+// ---------- app command bus ----------
+// Raven (Muse chat + Siri call) drives other apps for real — play a
+// song in Spotify, fill a Mail compose, open a Messages thread, jump
+// Clock to a tab — by writing one command into settings; the target
+// app consumes it. Commands are only honored while fresh, so a stored
+// command never replays on a later visit.
+export interface AppCommand {
+  id: string;
+  ts: number;
+  app: "spotify" | "mail" | "messages" | "clock" | "muse";
+  action: string;
+  query?: string;
+  shuffle?: boolean;
+  to?: string;
+  subject?: string;
+  body?: string;
+  name?: string;
+  draft?: string;
+  tab?: string;
+  messageId?: string;
+}
+
+export const COMMAND_KEY = "app.command.v1";
+
+export function dispatchAppCommand(
+  os: OS,
+  cmd: Omit<AppCommand, "id" | "ts">,
+): void {
+  const full: AppCommand = {
+    ...cmd,
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    ts: Date.now(),
+  };
+  os.setSetting(COMMAND_KEY, JSON.stringify(full));
+}
+
+/** Runs `handler` once for each fresh command addressed to `app`. */
+export function useAppCommand(
+  os: OS,
+  app: AppCommand["app"],
+  handler: (cmd: AppCommand) => void,
+): void {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  const consumedRef = useRef<string>("");
+  const raw = os.settings[COMMAND_KEY];
+  useEffect(() => {
+    if (!raw) return;
+    let cmd: AppCommand;
+    try {
+      cmd = JSON.parse(raw) as AppCommand;
+    } catch {
+      return;
+    }
+    if (cmd.app !== app || !cmd.id || consumedRef.current === cmd.id) return;
+    if (Date.now() - cmd.ts > 20000) return; // stale: never replay
+    consumedRef.current = cmd.id;
+    handlerRef.current(cmd);
+    // Clear so remounting the window doesn't run it again.
+    os.setSetting(COMMAND_KEY, "");
+    // os identity changes with every settings patch; raw is the trigger
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [raw, app]);
+}
+
+// ---------- Clock store ----------
+// Alarms, timer, and stopwatch live in settings (not window state) so
+// Raven can set them, they survive closing the Clock window, and the
+// desktop watcher in App.tsx can ring them even with Clock closed.
+export interface ClockAlarm {
+  id: string;
+  time: string; // "HH:MM" 24-hour
+  label: string;
+  enabled: boolean;
+}
+
+export interface ClockStore {
+  alarms: ClockAlarm[];
+  timer: { endsAt: number; totalSec: number; label: string } | null;
+  stopwatch: { startedAt: number | null; elapsedMs: number; laps: number[] };
+}
+
+export const CLOCK_KEY = "app.clock.v1";
+
+export const emptyClockStore = (): ClockStore => ({
+  alarms: [],
+  timer: null,
+  stopwatch: { startedAt: null, elapsedMs: 0, laps: [] },
+});
+
+export function parseClockStore(raw: string | undefined): ClockStore {
+  const base = emptyClockStore();
+  if (!raw) return base;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ClockStore>;
+    return {
+      alarms: Array.isArray(parsed.alarms) ? parsed.alarms : [],
+      timer:
+        parsed.timer && typeof parsed.timer.endsAt === "number"
+          ? parsed.timer
+          : null,
+      stopwatch: {
+        startedAt:
+          typeof parsed.stopwatch?.startedAt === "number"
+            ? parsed.stopwatch.startedAt
+            : null,
+        elapsedMs:
+          typeof parsed.stopwatch?.elapsedMs === "number"
+            ? parsed.stopwatch.elapsedMs
+            : 0,
+        laps: Array.isArray(parsed.stopwatch?.laps)
+          ? parsed.stopwatch.laps
+          : [],
+      },
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function writeClockStore(os: OS, store: ClockStore): void {
+  os.setSetting(CLOCK_KEY, JSON.stringify(store));
+}
+
+/** Timer/alarm chime. Browsers may refuse audio before a user gesture. */
+export function playChime(): void {
+  try {
+    const ctx = new AudioContext();
+    [0, 0.35, 0.7, 1.05].forEach((delay) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.16, ctx.currentTime + delay);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.3);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + delay);
+      o.stop(ctx.currentTime + delay + 0.32);
+    });
+  } catch {
+    /* audio unavailable */
+  }
 }
 
 // ---------- path helpers ----------

@@ -49,6 +49,12 @@ fileAt,
 nameOf,
 uniquePath,
 wallpaperCss,
+WALLPAPERS,
+ACCENTS,
+CLOCK_KEY,
+parseClockStore,
+playChime,
+writeClockStore,
 type AccountInfo,
 type AppId,
 type AppProps,
@@ -381,11 +387,14 @@ export function App() {
   // ---- optimistic state updates + server persistence ----
   const patchState = useCallback(
     (updater: (s: State) => State) => {
-      queryClient.setQueryData<State>(["state"], (old) =>
+      // Must match the state query's key exactly (["state", email]) or
+      // optimistic updates land in a cache entry nobody renders — which
+      // also broke Raven's app commands, since they travel via settings.
+      queryClient.setQueryData<State>(["state", sessionEmail], (old) =>
         old ? updater(old) : old,
       );
     },
-    [queryClient],
+    [queryClient, sessionEmail],
   );
   const persist = useCallback(
     (p: Promise<unknown>) => {
@@ -807,6 +816,45 @@ export function App() {
       setWindows((ws) => ws.filter((w) => w.app !== app)),
   };
   const liveOs = osRef.current;
+
+  // Clock watcher: timers and alarms ring (chime + notification) even
+  // when the Clock window is closed. State lives in settings, so Raven
+  // setting a timer from chat/the call rings here too.
+  const clockRaw = settings[CLOCK_KEY];
+  const firedAlarmsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (phase !== "desktop" || !clockRaw) return;
+    const store = parseClockStore(clockRaw);
+    if (!store.timer && !store.alarms.some((a) => a.enabled)) return;
+    const tick = () => {
+      const current = parseClockStore(settingsRef.current[CLOCK_KEY]);
+      const nowMs = Date.now();
+      if (current.timer && current.timer.endsAt <= nowMs) {
+        const label = current.timer.label;
+        writeClockStore(osRef.current, { ...current, timer: null });
+        playChime();
+        notify("Clock", label ? `Timer finished: ${label}` : "Timer finished.");
+      }
+      const d = new Date();
+      const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      for (const alarm of current.alarms) {
+        if (!alarm.enabled || alarm.time !== hhmm) continue;
+        const key = `${d.toDateString()} ${alarm.id} ${alarm.time}`;
+        if (firedAlarmsRef.current.has(key)) continue;
+        firedAlarmsRef.current.add(key);
+        playChime();
+        notify(
+          "Clock",
+          alarm.label && alarm.label !== "Alarm"
+            ? `Alarm: ${alarm.label}`
+            : `Alarm — it's ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.`,
+        );
+      }
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [phase, clockRaw, notify]);
 
   const closeWin = useCallback((id: number) => {
     setWindows((ws) => {
@@ -1505,7 +1553,7 @@ function LoginScreen({
   // start signed out with nobody preselected — never on the owner's
   // account by default.
   const waking = (reason === "lock" || reason === "sleep") && sessionAccount;
-  const [mode, setMode] = useState<"pick" | "password" | "signin" | "create">(
+  const [mode, setMode] = useState<"pick" | "password" | "signin" | "setup">(
     waking ? "password" : "pick",
   );
   const [selected, setSelected] = useState<AccountInfo | null>(
@@ -1515,6 +1563,22 @@ function LoginScreen({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [verify, setVerify] = useState("");
+  // Setup Assistant (like setting up a new Mac): hello → email →
+  // computer account → appearance → wallpaper → done.
+  const [setupStep, setSetupStep] = useState(0);
+  const [accountName, setAccountName] = useState("");
+  const [accountNameTouched, setAccountNameTouched] = useState(false);
+  const [setupAppearance, setSetupAppearance] = useState<
+    "light" | "dark" | "auto"
+  >("dark");
+  const [setupWallpaper, setSetupWallpaper] = useState("golden-gate");
+  const [setupAccent, setSetupAccent] = useState("#b5654a");
+
+  const startSetup = () => {
+    setError("");
+    setSetupStep(0);
+    setMode("setup");
+  };
   const [shake, setShake] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1602,39 +1666,93 @@ function LoginScreen({
     }
   };
 
-  const submitCreate = async () => {
+  const derivedAccountName =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "")
+      .slice(0, 32) ||
+    (email.split("@")[0] ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "")
+      .slice(0, 32);
+  const effectiveAccountName = accountNameTouched
+    ? accountName
+    : derivedAccountName;
+
+  // Validates the current Setup Assistant step; returns true to advance.
+  const setupContinue = () => {
+    setError("");
+    if (setupStep === 1) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        setError("Enter a valid email address.");
+        return;
+      }
+    }
+    if (setupStep === 2) {
+      if (!name.trim()) {
+        setError("Enter your full name.");
+        return;
+      }
+      if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(effectiveAccountName)) {
+        setError(
+          "Account name can use lowercase letters, numbers, dots, dashes, and underscores.",
+        );
+        return;
+      }
+      if (password.length < 4) {
+        setError("Choose a password of at least 4 characters.");
+        return;
+      }
+      if (password !== verify) {
+        setError("Passwords don't match.");
+        return;
+      }
+    }
+    setSetupStep((s) => Math.min(s + 1, 5));
+  };
+
+  const finishSetup = async () => {
     if (busy) return;
-    if (!name.trim()) {
-      setLoginError("Enter your name.");
-      return;
-    }
-    if (!email.trim()) {
-      setLoginError("Enter your email.");
-      return;
-    }
-    if (password.length < 4) {
-      setLoginError("Choose a password of at least 4 characters.");
-      return;
-    }
-    if (password !== verify) {
-      setLoginError("Passwords don't match.");
-      return;
-    }
     setBusy(true);
     try {
       const res = await api.createAccount({
         name: name.trim(),
         email: email.trim(),
         password,
+        accountName: effectiveAccountName || undefined,
+        appearance: setupAppearance,
+        wallpaper: setupWallpaper as
+          | "golden-gate"
+          | "forest"
+          | "sequoia"
+          | "sonoma"
+          | "dune"
+          | "slate"
+          | "aurora"
+          | "meadow"
+          | "graphite",
+        accent: setupAccent as
+          | "#b5654a"
+          | "#0a84ff"
+          | "#30b0c7"
+          | "#34c759"
+          | "#a2845e"
+          | "#5a7d6a"
+          | "#ff9f0a"
+          | "#ff453a"
+          | "#bf5af2"
+          | "#8e8e93",
       });
       if (!res.ok || !res.account) {
-        setLoginError(res.error || "Couldn't create the account. Try again.");
+        setError(res.error || "Couldn't create the account. Try again.");
+        // An email that's already taken sends them back to the email step.
+        if (/already exists/i.test(res.error)) setSetupStep(1);
         return;
       }
       setError("");
       await onEnter(res.account, res.token);
     } catch {
-      setLoginError("Couldn't create the account. Check the email and try again.");
+      setError("Couldn't create the account. Check the email and try again.");
     } finally {
       setBusy(false);
     }
@@ -1667,6 +1785,434 @@ function LoginScreen({
     "h-[38px] w-full rounded-full bg-white/90 text-[14px] font-semibold text-black shadow-[0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl transition hover:bg-white active:scale-[0.98] disabled:opacity-50";
   const ghostBtn =
     "rounded-full bg-white/20 px-4 py-2 text-[13px] font-medium text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl transition hover:bg-white/32 active:scale-[0.98] disabled:opacity-50";
+
+  if (mode === "setup") {
+    const setupField =
+      "h-10 w-full rounded-lg bg-black/[0.06] px-3 text-[14px] text-[#1c1c1e] shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.12)] outline-none transition placeholder:text-[#8e8e93] focus:bg-white focus:shadow-[0_0_0_3px_rgba(10,132,255,0.45)]";
+    const setupLabel = "mb-1 block text-[13px] font-medium text-[#3a3a3c]";
+    const stepTitles = [
+      "Hello",
+      "Your Email",
+      "Create a Computer Account",
+      "Appearance",
+      "Wallpaper",
+      "You're All Set",
+    ];
+    return (
+      <div className="absolute inset-0 overflow-y-auto text-[#1c1c1e]">
+        <div className="absolute inset-0 bg-black/25 backdrop-blur-[6px]" />
+        <div className="relative flex min-h-full items-center justify-center px-4 py-8">
+          <div className="mac-window w-full max-w-[580px] rounded-[18px] bg-[#f5f5f7]/95 shadow-[0_34px_90px_rgba(0,0,0,0.55)] backdrop-blur-2xl">
+            <div className="px-6 pb-6 pt-8 sm:px-10">
+              {setupStep === 0 ? (
+                <div className="flex flex-col items-center text-center">
+                  <AppleLogo size={54} />
+                  <p className="mt-5 text-[44px] font-bold leading-none tracking-tight">
+                    Hello
+                  </p>
+                  <p className="mt-4 max-w-sm text-[14px] leading-relaxed text-[#6e6e73]">
+                    Welcome to Mac-and-chOS. Let's set up your account —
+                    your email, name, and password, then how your desktop
+                    looks. Your files and settings will be yours alone.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <h2 className="text-center text-[24px] font-bold tracking-tight">
+                    {stepTitles[setupStep]}
+                  </h2>
+
+                  {setupStep === 1 && (
+                    <div className="mx-auto mt-5 max-w-sm">
+                      <p className="mb-4 text-center text-[13.5px] leading-relaxed text-[#6e6e73]">
+                        This is the email you'll sign in with on this
+                        Mac-and-chOS. It's your own local account — not
+                        your Apple ID or Google account, and no email is
+                        sent.
+                      </p>
+                      <label className={setupLabel} htmlFor="setup-email">
+                        Email
+                      </label>
+                      <input
+                        {...FIELDS.createAccount.email}
+                        id="setup-email"
+                        aria-label="Email"
+                        type="email"
+                        autoComplete="email"
+                        autoFocus
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          setError("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") setupContinue();
+                        }}
+                        placeholder="you@example.com"
+                        className={setupField}
+                      />
+                    </div>
+                  )}
+
+                  {setupStep === 2 && (
+                    <div className="mx-auto mt-5 grid max-w-md gap-3.5">
+                      <p className="text-center text-[13.5px] leading-relaxed text-[#6e6e73]">
+                        This account is how you'll log in to this
+                        Mac-and-chOS.
+                      </p>
+                      <div>
+                        <label className={setupLabel} htmlFor="setup-name">
+                          Full name
+                        </label>
+                        <input
+                          {...FIELDS.createAccount.name}
+                          id="setup-name"
+                          aria-label="Full name"
+                          autoComplete="name"
+                          autoFocus
+                          value={name}
+                          onChange={(e) => {
+                            setName(e.target.value);
+                            setError("");
+                          }}
+                          placeholder="Your name"
+                          className={setupField}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          className={setupLabel}
+                          htmlFor="setup-account-name"
+                        >
+                          Account name
+                        </label>
+                        <input
+                          {...FIELDS.createAccount.accountName}
+                          id="setup-account-name"
+                          aria-label="Account name"
+                          autoComplete="username"
+                          value={effectiveAccountName}
+                          onChange={(e) => {
+                            setAccountNameTouched(true);
+                            setAccountName(
+                              e.target.value
+                                .toLowerCase()
+                                .replace(/[^a-z0-9._-]/g, "")
+                                .slice(0, 32),
+                            );
+                            setError("");
+                          }}
+                          placeholder="accountname"
+                          className={setupField}
+                        />
+                        <p className="mt-1 text-[12px] text-[#6e6e73]">
+                          Your home folder will be{" "}
+                          <span className="font-mono">
+                            /Users/{effectiveAccountName || "…"}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="grid gap-3.5 sm:grid-cols-2">
+                        <div>
+                          <label
+                            className={setupLabel}
+                            htmlFor="setup-password"
+                          >
+                            Password
+                          </label>
+                          <input
+                            {...FIELDS.createAccount.password}
+                            id="setup-password"
+                            aria-label="Password"
+                            type="password"
+                            autoComplete="new-password"
+                            value={password}
+                            onChange={(e) => {
+                              setPassword(e.target.value);
+                              setError("");
+                            }}
+                            placeholder="Password"
+                            className={setupField}
+                          />
+                        </div>
+                        <div>
+                          <label className={setupLabel} htmlFor="setup-verify">
+                            Verify
+                          </label>
+                          <input
+                            {...FIELDS.createAccount.password}
+                            id="setup-verify"
+                            aria-label="Verify password"
+                            type="password"
+                            autoComplete="new-password"
+                            value={verify}
+                            onChange={(e) => {
+                              setVerify(e.target.value);
+                              setError("");
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") setupContinue();
+                            }}
+                            placeholder="Verify password"
+                            className={setupField}
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[12px] leading-relaxed text-[#6e6e73]">
+                        You'll enter this password at the login screen.
+                        It's stored only as a scrambled hash — keep it
+                        somewhere safe.
+                      </p>
+                    </div>
+                  )}
+
+                  {setupStep === 3 && (
+                    <div className="mt-5">
+                      <p className="mb-4 text-center text-[13.5px] text-[#6e6e73]">
+                        Choose how your desktop looks. You can change this
+                        anytime in System Settings.
+                      </p>
+                      <div className="grid grid-cols-3 gap-3">
+                        {(
+                          [
+                            ["light", "Light"],
+                            ["dark", "Dark"],
+                            ["auto", "Auto"],
+                          ] as const
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            aria-label={`${label} appearance`}
+                            aria-pressed={setupAppearance === value}
+                            onClick={() => setSetupAppearance(value)}
+                            className="flex flex-col items-center gap-2"
+                          >
+                            <span
+                              className={`relative block h-[86px] w-full overflow-hidden rounded-xl shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.15)] ${
+                                setupAppearance === value
+                                  ? "ring-[3px] ring-[#0a84ff]"
+                                  : ""
+                              }`}
+                            >
+                              {value !== "auto" ? (
+                                <span
+                                  className={`absolute inset-0 ${
+                                    value === "dark"
+                                      ? "bg-[#26262a]"
+                                      : "bg-[#f5f5f7]"
+                                  }`}
+                                >
+                                  <span
+                                    className={`absolute left-2.5 top-2.5 h-2 w-10 rounded-full ${
+                                      value === "dark"
+                                        ? "bg-white/70"
+                                        : "bg-black/60"
+                                    }`}
+                                  />
+                                  <span
+                                    className={`absolute left-2.5 top-6 h-1.5 w-16 rounded-full ${
+                                      value === "dark"
+                                        ? "bg-white/35"
+                                        : "bg-black/30"
+                                    }`}
+                                  />
+                                  <span
+                                    className="absolute bottom-2.5 left-2.5 h-4 w-14 rounded-md"
+                                    style={{ background: setupAccent }}
+                                  />
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="absolute inset-y-0 left-0 w-1/2 bg-[#f5f5f7]" />
+                                  <span className="absolute inset-y-0 right-0 w-1/2 bg-[#26262a]" />
+                                  <span className="absolute bottom-2.5 left-2.5 h-4 w-14 rounded-md" style={{ background: setupAccent }} />
+                                </>
+                              )}
+                            </span>
+                            <span className="text-[13px] font-medium">
+                              {label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mb-2 mt-5 text-center text-[13px] font-medium text-[#3a3a3c]">
+                        Accent color
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-2.5">
+                        {ACCENTS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            aria-label={`Accent color ${c}`}
+                            aria-pressed={setupAccent === c}
+                            onClick={() => setSetupAccent(c)}
+                            className={`h-8 w-8 rounded-full shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.15)] ${
+                              setupAccent === c
+                                ? "ring-2 ring-[#0a84ff] ring-offset-2 ring-offset-[#f5f5f7]"
+                                : ""
+                            }`}
+                            style={{ background: c }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {setupStep === 4 && (
+                    <div className="mt-5">
+                      <p className="mb-4 text-center text-[13.5px] text-[#6e6e73]">
+                        Pick a wallpaper for your desktop and login screen.
+                      </p>
+                      <div className="grid grid-cols-3 gap-3">
+                        {WALLPAPERS.map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            aria-label={`${w.name} wallpaper`}
+                            aria-pressed={setupWallpaper === w.id}
+                            onClick={() => setSetupWallpaper(w.id)}
+                            className="flex flex-col items-center gap-1.5"
+                          >
+                            <span
+                              className={`block h-[64px] w-full rounded-xl shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.2)] ${
+                                setupWallpaper === w.id
+                                  ? "ring-[3px] ring-[#0a84ff]"
+                                  : ""
+                              }`}
+                              style={{ background: w.css }}
+                            />
+                            <span className="text-[12px] font-medium">
+                              {w.name}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {setupStep === 5 && (
+                    <div className="mx-auto mt-5 max-w-sm">
+                      <div
+                        className="mb-4 h-[120px] overflow-hidden rounded-2xl shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.2)]"
+                        style={{ background: wallpaperCss(setupWallpaper) }}
+                      >
+                        <div
+                          className={`m-3 w-40 rounded-lg p-2.5 shadow-lg ${
+                            setupAppearance === "light"
+                              ? "bg-[#f5f5f7] text-[#1c1c1e]"
+                              : "bg-[#26262a] text-white"
+                          }`}
+                        >
+                          <p className="truncate text-[13px] font-semibold">
+                            {name.trim() || "Your name"}
+                          </p>
+                          <p className="truncate text-[11px] opacity-70">
+                            {email.trim()}
+                          </p>
+                          <span
+                            className="mt-2 block h-1.5 w-16 rounded-full"
+                            style={{ background: setupAccent }}
+                          />
+                        </div>
+                      </div>
+                      <dl className="grid gap-2 text-[13.5px]">
+                        {[
+                          ["Name", name.trim()],
+                          ["Email", email.trim()],
+                          ["Account name", effectiveAccountName],
+                          [
+                            "Appearance",
+                            setupAppearance[0]?.toUpperCase() +
+                              setupAppearance.slice(1),
+                          ],
+                          [
+                            "Wallpaper",
+                            WALLPAPERS.find((w) => w.id === setupWallpaper)
+                              ?.name ?? setupWallpaper,
+                          ],
+                        ].map(([k, v]) => (
+                          <div
+                            key={k}
+                            className="flex items-baseline justify-between gap-4 border-b border-black/[0.06] pb-2"
+                          >
+                            <dt className="text-[#6e6e73]">{k}</dt>
+                            <dd className="min-w-0 truncate font-medium">
+                              {v}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <p className="mt-3 text-center text-[12.5px] leading-relaxed text-[#6e6e73]">
+                        Your desktop, files, and settings are yours alone —
+                        nobody else signs in as you.
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {error && (
+                <p
+                  role="alert"
+                  className="mt-4 text-center text-[13px] font-medium text-[#d70015]"
+                >
+                  {error}
+                </p>
+              )}
+
+              <div className="mt-7 flex items-center justify-between">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    if (setupStep === 0) setMode("pick");
+                    else setSetupStep((s) => s - 1);
+                  }}
+                  className="rounded-lg bg-black/[0.07] px-4 py-1.5 text-[13.5px] font-medium transition hover:bg-black/[0.12] active:scale-[0.98] disabled:opacity-50"
+                >
+                  Back
+                </button>
+                <div
+                  className="flex gap-1.5"
+                  aria-label={`Step ${setupStep + 1} of 6`}
+                >
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <span
+                      key={i}
+                      className={`h-[7px] w-[7px] rounded-full ${
+                        i === setupStep ? "bg-[#0a84ff]" : "bg-black/20"
+                      }`}
+                    />
+                  ))}
+                </div>
+                {setupStep < 5 ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={setupContinue}
+                    className="rounded-lg bg-[#0a84ff] px-5 py-1.5 text-[13.5px] font-semibold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    Continue
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void finishSetup()}
+                    className="rounded-lg bg-[#0a84ff] px-5 py-1.5 text-[13.5px] font-semibold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    {busy ? "Setting up…" : "Get Started"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="absolute inset-0 flex flex-col items-center overflow-y-auto text-white">
@@ -1702,8 +2248,8 @@ function LoginScreen({
               Who's using this Mac?
             </p>
             <p className="mb-5 mt-1 max-w-md text-center text-[13px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-              Nobody is signed in. Pick your account, or sign in with your
-              own email.
+              Nobody is signed in. Pick your account, sign in with your
+              own email, or set up a new account like a new Mac.
             </p>
             <div className="flex max-w-2xl flex-wrap items-start justify-center gap-5">
               {accounts.map((account) => (
@@ -1744,12 +2290,9 @@ function LoginScreen({
               <button
                 type="button"
                 className={ghostBtn}
-                onClick={() => {
-                  setError("");
-                  setMode("create");
-                }}
+                onClick={startSetup}
               >
-                Create account
+                Set up a new account
               </button>
             </div>
           </>
@@ -1830,136 +2373,59 @@ function LoginScreen({
           </>
         )}
 
-        {(mode === "signin" || mode === "create") && (
+        {mode === "signin" && (
           <form
             className={`flex w-[300px] max-w-[88vw] flex-col gap-2.5 ${shake ? "mac-shake" : ""}`}
             onSubmit={(e) => {
               e.preventDefault();
-              void (mode === "signin" ? submitSignIn() : submitCreate());
+              void submitSignIn();
             }}
           >
             <p className="mb-1 text-center text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
-              {mode === "signin" ? "Sign in" : "Create account"}
+              Sign in
             </p>
-            {mode === "create" && (
-              <input
-                {...FIELDS.createAccount.name}
-                aria-label="Your name"
-                autoComplete="name"
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setError("");
-                }}
-                placeholder="Your name"
-                autoFocus
-                className={fieldClass}
-              />
-            )}
-            {mode === "signin" ? (
-              <>
-                <input
-                  {...FIELDS.signIn.email}
-                  aria-label="Email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Email"
-                  autoFocus
-                  className={fieldClass}
-                />
-                <input
-                  {...FIELDS.signIn.password}
-                  aria-label="Password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Password"
-                  className={fieldClass}
-                />
-              </>
-            ) : (
-              <>
-                <input
-                  {...FIELDS.createAccount.email}
-                  aria-label="Email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Email"
-                  className={fieldClass}
-                />
-                <input
-                  {...FIELDS.createAccount.password}
-                  aria-label="Password"
-                  type="password"
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Password"
-                  className={fieldClass}
-                />
-              </>
-            )}
-            {mode === "create" && (
-              <input
-                {...FIELDS.createAccount.password}
-                aria-label="Verify password"
-                type="password"
-                autoComplete="new-password"
-                value={verify}
-                onChange={(e) => {
-                  setVerify(e.target.value);
-                  setError("");
-                }}
-                placeholder="Verify password"
-                className={fieldClass}
-              />
-            )}
+            <input
+              {...FIELDS.signIn.email}
+              aria-label="Email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setError("");
+              }}
+              placeholder="Email"
+              autoFocus
+              className={fieldClass}
+            />
+            <input
+              {...FIELDS.signIn.password}
+              aria-label="Password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setError("");
+              }}
+              placeholder="Password"
+              className={fieldClass}
+            />
             {error && (
               <p role="alert" className="text-center text-[12.5px] font-medium text-white drop-shadow">
                 {error}
               </p>
             )}
             <button type="submit" disabled={busy} className={primaryBtn}>
-              {busy
-                ? "…"
-                : mode === "signin"
-                  ? "Sign In"
-                  : "Create Account"}
+              {busy ? "…" : "Sign In"}
             </button>
-            {mode === "create" && (
-              <p className="text-center text-[11.5px] leading-snug text-white/65 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
-                Your account lives on this Mac-and-chOS desktop with its own
-                files and settings. It isn't your Apple ID or Google
-                account, and no email is sent.
-              </p>
-            )}
             <div className="mt-1 flex items-center justify-center gap-5 text-[13px] font-medium">
               <button
                 type="button"
                 className="text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
-                onClick={() => {
-                  setError("");
-                  setMode(mode === "signin" ? "create" : "signin");
-                }}
+                onClick={startSetup}
               >
-                {mode === "signin" ? "Create account" : "Sign in instead"}
+                Set up a new account
               </button>
               <button
                 type="button"
@@ -2216,7 +2682,7 @@ function AppContent({ os, win, close }: { os: OS; win: WinState; close: () => vo
     case "calculator":
       return <CalculatorApp />;
     case "clock":
-      return <ClockApp />;
+      return <ClockApp {...props} />;
     case "settings":
       return <SettingsApp {...props} />;
     case "mail":

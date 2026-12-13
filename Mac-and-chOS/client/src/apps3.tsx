@@ -20,7 +20,7 @@ Star,
 Trash2,
 UserPlus,
 } from "lucide-react";
-import type { AppProps, OS } from "./os";
+import { useAppCommand, type AppProps, type OS } from "./os";
 import { ToolbarBtn } from "./apps1";
 import { api } from "./api";
 
@@ -234,6 +234,32 @@ export function MailApp({ os }: AppProps) {
   // can send through the real Mail app. In the Muse space Mail is
   // local-only and Send only saves to Sent here.
   const bridge = os.mailBridge;
+
+  // Raven: "send an email to…" opens a filled compose here (bridge
+  // mode, so the real send still needs the Send click), or lands in
+  // Sent in local mode and shows it.
+  useAppCommand(os, "mail", (cmd) => {
+    if (cmd.action === "compose") {
+      setCompose({
+        id: uid(),
+        box: "drafts",
+        to: cmd.to ?? "",
+        subject: cmd.subject ?? "",
+        body: cmd.body ?? "",
+        date: new Date().toISOString(),
+        read: true,
+        starred: false,
+      });
+    } else if (cmd.action === "showSent") {
+      setCompose(null);
+      setBox("sent");
+      setSelectedId(cmd.messageId ?? null);
+    } else if (cmd.action === "showBox" && cmd.tab) {
+      setCompose(null);
+      setBox(cmd.tab as MailMsg["box"]);
+      setSelectedId(null);
+    }
+  });
 
   const messages = store.messages;
   const inBox = messages
@@ -568,6 +594,25 @@ export function MessagesApp({ os }: AppProps) {
   // can send through the real Messages app. In the Muse space this is
   // always false: no Apple ID access, so nothing here reaches anyone.
   const bridge = os.messagesBridge;
+
+  // Raven: "message Sam saying…" selects (or starts) that thread here;
+  // in bridge mode the text is prefilled so the real iMessage still
+  // needs the explicit Send click.
+  useAppCommand(os, "messages", (cmd) => {
+    if (cmd.action !== "openThread" || !cmd.name) return;
+    const name = cmd.name;
+    const existing = store.threads.find(
+      (t) => t.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      setActiveId(existing.id);
+    } else {
+      const t: Thread = { id: uid(), name, messages: [] };
+      setStore((s) => ({ threads: [t, ...s.threads] }));
+      setActiveId(t.id);
+    }
+    if (cmd.draft !== undefined) setDraft(cmd.draft);
+  });
 
   const threads = [...store.threads].sort((a, b) => {
     const la = a.messages[a.messages.length - 1]?.date ?? "";

@@ -12,14 +12,25 @@ A full macOS-style desktop that runs in your browser. It starts signed
 out — nobody is on Brianleviinalaska's account by default. Brian signs
 in as Brianleviinalaska, and anyone else can create and sign in to
 their own account with their own email and password, with their own
-home folder, files, settings, and calendar (set a real login password
-in System Settings > Users & Groups). Boot and login screen, menu bar, magnifying Dock,
+home folder, files, settings, and calendar. New people set up like a
+new Mac: "Set up a new account" on the login screen runs a Setup
+Assistant (Hello, email, Create a Computer Account with full name,
+account name, and password, then appearance, accent, and wallpaper)
+onto their own desktop; email, name, and password stay editable later
+in System Settings > Users & Groups, and an email change carries
+their data over. Accounts are local to this desktop — not Apple ID or
+Google sign-in, and no email is sent. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, Control Center, Notification Center,
 Mission Control, Siri (a no-video voice call with Raven, Brian's Muse
-assistant), the Muse app (chat with Raven; live replies in the Muse
-space — this standalone copy has no Muse connection, so it says so
-plainly and desktop commands like "Open Chess" still work), full-screen mode, Force Quit Applications, and
+assistant — her speaking voice is changeable in the Muse app, from
+device voices and styles like Deep, Bright, and Calm), the Muse app
+(chat with Raven; she interacts with the desktop's apps for real —
+"Play Taylor Swift" in Spotify, send mail/messages in Mail/Messages,
+set Clock timers and alarms, open apps, reminders, Dark Mode, lock —
+and live replies work in the Muse space; this standalone copy has no
+Muse connection for chat, so it says so plainly, while those desktop
+commands still run), full-screen mode, Force Quit Applications, and
 Apple-menu sleep/restart/lock/shut down. The full default Mac app set
 is here — Finder, Safari (real websites inside the desktop; standalone
 your browser fetches pages directly, so sites that block cross-origin

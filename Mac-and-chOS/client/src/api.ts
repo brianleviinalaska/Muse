@@ -278,7 +278,11 @@ const normalizeEmail = (email: string) => email.trim().toLowerCase();
 function ensureOwner(s: Stored): StoredAccount {
   s.accounts = s.accounts ?? [];
   s.sessions = s.sessions ?? [];
-  let owner = s.accounts.find((a) => a.email === OWNER_EMAIL);
+  // Find by owner flag first: the owner may have changed their email in
+  // Users & Groups, and must not be resurrected under the old address.
+  let owner =
+    s.accounts.find((a) => a.isOwner) ??
+    s.accounts.find((a) => a.email === OWNER_EMAIL);
   if (!owner) {
     const legacyName = s.settings["userName"];
     owner = {
@@ -773,11 +777,35 @@ export const api = {
   async listAccounts(_args: Record<string, never>) {
     return { accounts: allAccounts(load()).map(pickerOut) };
   },
-  async createAccount(args: { name: string; email: string; password: string }) {
+  // Setup Assistant account creation (standalone port): the person's own
+  // email, full name, account name/home folder, and password, plus their
+  // appearance, wallpaper, and accent choices. Local account only — not
+  // an Apple ID or Google sign-in, and no email is sent.
+  async createAccount(args: {
+    name: string;
+    email: string;
+    password: string;
+    accountName?: string;
+    appearance?: "light" | "dark" | "auto";
+    wallpaper?: string;
+    accent?: string;
+  }) {
     const s = load();
     const email = normalizeEmail(args.email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !args.name.trim() || !args.password) {
       return { ok: false, error: "Enter your name, a valid email, and a password.", account: null, token: "" };
+    }
+    if (
+      args.accountName !== undefined &&
+      !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(args.accountName.trim().toLowerCase())
+    ) {
+      return {
+        ok: false,
+        error:
+          "Account name can use lowercase letters, numbers, dots, dashes, and underscores.",
+        account: null,
+        token: "",
+      };
     }
     if (accountByEmail(s, email)) {
       return {
@@ -788,7 +816,9 @@ export const api = {
       };
     }
     const slugBase =
-      email.split("@")[0]?.replace(/[^a-z0-9._-]/gi, "").toLowerCase() || "user";
+      args.accountName?.trim().toLowerCase() ||
+      email.split("@")[0]?.replace(/[^a-z0-9._-]/gi, "").toLowerCase() ||
+      "user";
     const taken = new Set(allAccounts(s).map((a) => a.home));
     let slug = slugBase;
     for (let i = 2; taken.has(`/Users/${slug}`); i++) slug = `${slugBase}${i}`;
@@ -804,6 +834,26 @@ export const api = {
     s.accounts = s.accounts ?? [];
     s.accounts.push(account);
     seedHomeFolder(s, account.home, account.name);
+    // The choices made in the Setup Assistant become this account's own
+    // desktop settings, so it opens the way they set it up.
+    const wallpapers = [
+      "golden-gate", "forest", "sequoia", "sonoma", "dune",
+      "slate", "aurora", "meadow", "graphite",
+    ];
+    const accents = [
+      "#b5654a", "#0a84ff", "#30b0c7", "#34c759", "#a2845e",
+      "#5a7d6a", "#ff9f0a", "#ff453a", "#bf5af2", "#8e8e93",
+    ];
+    s.settings[scopedKey(email, "appearance")] =
+      args.appearance === "light" || args.appearance === "auto"
+        ? args.appearance
+        : "dark";
+    s.settings[scopedKey(email, "wallpaper")] =
+      args.wallpaper && wallpapers.includes(args.wallpaper)
+        ? args.wallpaper
+        : "golden-gate";
+    s.settings[scopedKey(email, "accent")] =
+      args.accent && accents.includes(args.accent) ? args.accent : "#b5654a";
     save(s);
     const token = await issueSession(s, email);
     return { ok: true, error: "", account: accountOut(account), token };
@@ -843,6 +893,64 @@ export const api = {
     if (args.name.trim()) account.name = args.name.trim();
     save(s);
     return ok;
+  },
+  // Changes the email an account signs in with, moving its settings,
+  // calendar events, and sessions to the new email (data carries over).
+  // Requires the current password when one is set. Local account only —
+  // no email is sent or verified.
+  async changeEmail(args: {
+    token: string;
+    newEmail: string;
+    currentPassword: string;
+  }) {
+    const s = load();
+    const account = await sessionAccount(s, args.token);
+    if (!account) return { ok: false, error: "Sign in first.", account: null };
+    const newEmail = normalizeEmail(args.newEmail);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      return { ok: false, error: "Enter a valid email address.", account: null };
+    }
+    if (newEmail === account.email) {
+      return {
+        ok: false,
+        error: "That's already the email on this account.",
+        account: null,
+      };
+    }
+    if (
+      account.passwordHash &&
+      !(await passwordMatches(account.passwordHash, args.currentPassword ?? ""))
+    ) {
+      return { ok: false, error: "Current password is incorrect.", account: null };
+    }
+    const existing = accountByEmail(s, newEmail);
+    if (existing && existing.email !== account.email) {
+      return {
+        ok: false,
+        error: "Another account on this Mac already uses that email.",
+        account: null,
+      };
+    }
+    const oldEmail = account.email;
+    // Settings are scoped `u:<email>:<key>` — move every key over so the
+    // desktop, app data, and preferences follow the new email.
+    const oldPrefix = `u:${oldEmail}:`;
+    for (const key of Object.keys(s.settings)) {
+      if (key.startsWith(oldPrefix)) {
+        s.settings[`u:${newEmail}:${key.slice(oldPrefix.length)}`] =
+          s.settings[key] as string;
+        delete s.settings[key];
+      }
+    }
+    for (const event of s.events) {
+      if (event.accountEmail === oldEmail) event.accountEmail = newEmail;
+    }
+    for (const session of s.sessions ?? []) {
+      if (session.email === oldEmail) session.email = newEmail;
+    }
+    account.email = newEmail;
+    save(s);
+    return { ok: true, error: "", account: accountOut(account) };
   },
   async chatWithRaven(args: {
     token: string;

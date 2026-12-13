@@ -3,7 +3,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Trash2, Upload } from "lucide-react";
-import { childrenOf, fileAt, type AppProps } from "./os";
+import {
+  CLOCK_KEY,
+  childrenOf,
+  fileAt,
+  parseClockStore,
+  useAppCommand,
+  writeClockStore,
+  type AppProps,
+  type ClockStore,
+} from "./os";
 import { ToolbarBtn } from "./apps1";
 import { actionFields } from "./shims";
 
@@ -292,53 +301,52 @@ export function CalendarApp({ os }: AppProps) {
 }
 
 // ---------------- Clock ----------------
+// Alarms, timer, and stopwatch persist in settings (app.clock.v1), so
+// Raven can set them from chat/the call and they keep running — and
+// ring, via the desktop watcher — with this window closed.
 
-export function ClockApp() {
-  const [tab, setTab] = useState<"world" | "stopwatch" | "timer">("world");
+type ClockTab = "world" | "alarms" | "stopwatch" | "timer";
+
+const fmtClockTime = (hhmm: string) => {
+  const [h = 0, m = 0] = hhmm.split(":").map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+};
+
+export function ClockApp({ os }: AppProps) {
+  const [tab, setTab] = useState<ClockTab>("world");
   const [now, setNow] = useState(new Date());
-  const [swStart, setSwStart] = useState<number | null>(null);
-  const [swElapsed, setSwElapsed] = useState(0);
-  const [laps, setLaps] = useState<number[]>([]);
   const [timerMins, setTimerMins] = useState(5);
-  const [timerLeft, setTimerLeft] = useState<number | null>(null);
+  const [alarmTime, setAlarmTime] = useState("07:00");
+  const [alarmLabel, setAlarmLabel] = useState("");
+
+  const store = parseClockStore(os.settings[CLOCK_KEY]);
+  const save = (next: ClockStore) => writeClockStore(os, next);
+
+  // Raven: "set a timer…", "wake me at 7", "start the stopwatch" land
+  // here on the right tab (the state itself is already in settings).
+  useAppCommand(os, "clock", (cmd) => {
+    if (cmd.action === "showTab" && cmd.tab) setTab(cmd.tab as ClockTab);
+  });
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 250);
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => {
-    if (timerLeft === null) return;
-    if (timerLeft <= 0) {
-      try {
-        const ctx = new AudioContext();
-        [0, 0.35, 0.7].forEach((delay) => {
-          const o = ctx.createOscillator();
-          const g = ctx.createGain();
-          o.frequency.value = 880;
-          g.gain.setValueAtTime(0.15, ctx.currentTime + delay);
-          g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.3);
-          o.connect(g).connect(ctx.destination);
-          o.start(ctx.currentTime + delay);
-          o.stop(ctx.currentTime + delay + 0.32);
-        });
-      } catch {
-        /* audio unavailable */
-      }
-      setTimerLeft(null);
-      return;
-    }
-    const t = setTimeout(() => setTimerLeft((v) => (v === null ? null : v - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [timerLeft]);
-
-  const swNow = swElapsed + (swStart ? now.getTime() - swStart : 0);
+  const sw = store.stopwatch;
+  const swNow = sw.elapsedMs + (sw.startedAt ? now.getTime() - sw.startedAt : 0);
   const fmtSw = (ms: number) => {
     const m = Math.floor(ms / 60000);
     const s = Math.floor((ms % 60000) / 1000);
     const cs = Math.floor((ms % 1000) / 10);
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
   };
+
+  const timerLeft = store.timer
+    ? Math.max(0, Math.ceil((store.timer.endsAt - now.getTime()) / 1000))
+    : null;
 
   const cities: Array<{ name: string; tz: string }> = [
     { name: "Fairbanks", tz: "America/Anchorage" },
@@ -351,17 +359,30 @@ export function ClockApp() {
     { name: "Sydney", tz: "Australia/Sydney" },
   ];
 
+  const tabs: Array<{ id: ClockTab; label: string }> = [
+    { id: "world", label: "World Clock" },
+    { id: "alarms", label: "Alarms" },
+    { id: "stopwatch", label: "Stopwatch" },
+    { id: "timer", label: "Timer" },
+  ];
+
   return (
     <div className="flex h-full flex-col text-[13px] text-[var(--win-text)]">
       <div className="flex justify-center gap-1 border-b border-[var(--win-border)] p-2">
-        {(["world", "stopwatch", "timer"] as const).map((t) => (
+        {tabs.map((t) => (
           <button
-            key={t}
+            key={t.id}
             type="button"
-            onClick={() => setTab(t)}
-            className={`rounded-md px-3 py-1 capitalize ${tab === t ? "bg-black/15 font-medium dark:bg-white/20" : "hover:bg-black/5 dark:hover:bg-white/5"}`}
+            aria-pressed={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={`rounded-md px-3 py-1 ${tab === t.id ? "bg-black/15 font-medium dark:bg-white/20" : "hover:bg-black/5 dark:hover:bg-white/5"}`}
           >
-            {t === "world" ? "World Clock" : t}
+            {t.label}
+            {t.id === "timer" && timerLeft !== null && (
+              <span className="ml-1.5 tabular-nums text-[#ff9f0a]">
+                {Math.floor(timerLeft / 60)}:{String(timerLeft % 60).padStart(2, "0")}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -382,6 +403,106 @@ export function ClockApp() {
           ))}
         </div>
       )}
+      {tab === "alarms" && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {store.alarms.length === 0 && (
+              <p className="px-6 py-8 text-center leading-relaxed text-[var(--win-dim)]">
+                No alarms yet. Add one below, or ask Raven: “Wake me at 7 AM.”
+                Alarms ring while Mac-and-chOS is open.
+              </p>
+            )}
+            {[...store.alarms]
+              .sort((a, b) => a.time.localeCompare(b.time))
+              .map((a) => (
+                <div
+                  key={a.id}
+                  className={`flex items-center gap-3 border-b border-[var(--win-border)] px-4 py-3 ${a.enabled ? "" : "opacity-45"}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[26px] font-light leading-none tabular-nums">
+                      {fmtClockTime(a.time)}
+                    </p>
+                    <p className="mt-1 truncate text-[12px] text-[var(--win-dim)]">
+                      {a.label || "Alarm"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={a.enabled}
+                    aria-label={`${a.enabled ? "Turn off" : "Turn on"} alarm for ${fmtClockTime(a.time)}`}
+                    onClick={() =>
+                      save({
+                        ...store,
+                        alarms: store.alarms.map((x) =>
+                          x.id === a.id ? { ...x, enabled: !x.enabled } : x,
+                        ),
+                      })
+                    }
+                    className={`relative h-[28px] w-[48px] shrink-0 rounded-full transition ${a.enabled ? "bg-[#30d158]" : "bg-black/20 dark:bg-white/25"}`}
+                  >
+                    <span
+                      className={`absolute top-[2px] h-[24px] w-[24px] rounded-full bg-white shadow transition-all ${a.enabled ? "left-[22px]" : "left-[2px]"}`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete alarm for ${fmtClockTime(a.time)}`}
+                    onClick={() =>
+                      save({ ...store, alarms: store.alarms.filter((x) => x.id !== a.id) })
+                    }
+                    className="rounded p-1 text-[var(--win-dim)] hover:text-[#ff453a]"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+          </div>
+          <form
+            className="flex flex-wrap items-center gap-2 border-t border-[var(--win-border)] px-4 py-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!alarmTime) return;
+              save({
+                ...store,
+                alarms: [
+                  ...store.alarms,
+                  {
+                    id: `${Date.now()}`,
+                    time: alarmTime,
+                    label: alarmLabel.trim() || "Alarm",
+                    enabled: true,
+                  },
+                ],
+              });
+              setAlarmLabel("");
+              os.notify("Clock", `Alarm set for ${fmtClockTime(alarmTime)}.`);
+            }}
+          >
+            <input
+              aria-label="Alarm time"
+              type="time"
+              value={alarmTime}
+              onChange={(e) => setAlarmTime(e.target.value)}
+              className="h-9 rounded-md bg-black/10 px-2.5 outline-none dark:bg-white/10"
+            />
+            <input
+              aria-label="Alarm label"
+              value={alarmLabel}
+              onChange={(e) => setAlarmLabel(e.target.value)}
+              placeholder="Label (optional)"
+              className="h-9 min-w-0 flex-1 rounded-md bg-black/10 px-2.5 outline-none placeholder:text-[var(--win-dim)] dark:bg-white/10"
+            />
+            <button
+              type="submit"
+              className="rounded-md bg-[var(--accent)] px-4 py-2 font-medium text-white"
+            >
+              Add Alarm
+            </button>
+          </form>
+        </div>
+      )}
       {tab === "stopwatch" && (
         <div className="flex min-h-0 flex-1 flex-col items-center p-4">
           <p className="py-6 text-6xl font-extralight tabular-nums">{fmtSw(swNow)}</p>
@@ -389,35 +510,48 @@ export function ClockApp() {
             <button
               type="button"
               onClick={() => {
-                if (swStart) setLaps((l) => [swNow, ...l]);
-                else {
-                  setSwElapsed(0);
-                  setLaps([]);
+                if (sw.startedAt) {
+                  save({
+                    ...store,
+                    stopwatch: { ...sw, laps: [swNow, ...sw.laps] },
+                  });
+                } else {
+                  save({
+                    ...store,
+                    stopwatch: { startedAt: null, elapsedMs: 0, laps: [] },
+                  });
                 }
               }}
               className="flex h-16 w-16 items-center justify-center rounded-full bg-black/10 font-medium dark:bg-white/10"
             >
-              {swStart ? "Lap" : "Reset"}
+              {sw.startedAt ? "Lap" : "Reset"}
             </button>
             <button
               type="button"
               onClick={() => {
-                if (swStart) {
-                  setSwElapsed(swNow);
-                  setSwStart(null);
-                } else setSwStart(Date.now());
+                if (sw.startedAt) {
+                  save({
+                    ...store,
+                    stopwatch: { ...sw, startedAt: null, elapsedMs: swNow },
+                  });
+                } else {
+                  save({
+                    ...store,
+                    stopwatch: { ...sw, startedAt: Date.now() },
+                  });
+                }
               }}
               className={`flex h-16 w-16 items-center justify-center rounded-full font-medium ${
-                swStart ? "bg-[#ff453a]/20 text-[#ff453a]" : "bg-[#30d158]/20 text-[#1d9e47] dark:text-[#30d158]"
+                sw.startedAt ? "bg-[#ff453a]/20 text-[#ff453a]" : "bg-[#30d158]/20 text-[#1d9e47] dark:text-[#30d158]"
               }`}
             >
-              {swStart ? "Stop" : "Start"}
+              {sw.startedAt ? "Stop" : "Start"}
             </button>
           </div>
           <div className="mt-4 w-full max-w-xs overflow-y-auto">
-            {laps.map((l, i) => (
+            {sw.laps.map((l, i) => (
               <div key={i} className="flex justify-between border-b border-[var(--win-border)] py-1.5 tabular-nums">
-                <span className="text-[var(--win-dim)]">Lap {laps.length - i}</span>
+                <span className="text-[var(--win-dim)]">Lap {sw.laps.length - i}</span>
                 <span>{fmtSw(l)}</span>
               </div>
             ))}
@@ -431,25 +565,50 @@ export function ClockApp() {
               <div className="flex items-center gap-3">
                 <button type="button" aria-label="Fewer minutes" onClick={() => setTimerMins((m) => Math.max(1, m - 1))} className="flex h-10 w-10 items-center justify-center rounded-full bg-black/10 text-xl dark:bg-white/10">−</button>
                 <span className="w-36 text-center text-5xl font-extralight tabular-nums">{timerMins}:00</span>
-                <button type="button" aria-label="More minutes" onClick={() => setTimerMins((m) => Math.min(120, m + 1))} className="flex h-10 w-10 items-center justify-center rounded-full bg-black/10 text-xl dark:bg-white/10">+</button>
+                <button type="button" aria-label="More minutes" onClick={() => setTimerMins((m) => Math.min(720, m + 1))} className="flex h-10 w-10 items-center justify-center rounded-full bg-black/10 text-xl dark:bg-white/10">+</button>
               </div>
-              <div className="flex gap-2">
-                {[1, 5, 10, 20, 30].map((m) => (
+              <div className="flex flex-wrap justify-center gap-2">
+                {[1, 5, 10, 20, 30, 60].map((m) => (
                   <button key={m} type="button" onClick={() => setTimerMins(m)} className="rounded-full bg-black/10 px-3 py-1 dark:bg-white/10">
                     {m} min
                   </button>
                 ))}
               </div>
-              <button type="button" onClick={() => setTimerLeft(timerMins * 60)} className="rounded-full bg-[#30d158]/20 px-6 py-2 font-medium text-[#1d9e47] dark:text-[#30d158]">
+              <button
+                type="button"
+                onClick={() =>
+                  save({
+                    ...store,
+                    timer: {
+                      endsAt: Date.now() + timerMins * 60_000,
+                      totalSec: timerMins * 60,
+                      label: "",
+                    },
+                  })
+                }
+                className="rounded-full bg-[#30d158]/20 px-6 py-2 font-medium text-[#1d9e47] dark:text-[#30d158]"
+              >
                 Start
               </button>
+              <p className="text-center text-[12px] text-[var(--win-dim)]">
+                Or ask Raven: “Set a timer for 10 minutes.”
+              </p>
             </>
           ) : (
             <>
               <p className="text-6xl font-extralight tabular-nums">
-                {Math.floor(timerLeft / 60)}:{String(timerLeft % 60).padStart(2, "0")}
+                {Math.floor(timerLeft / 3600) > 0
+                  ? `${Math.floor(timerLeft / 3600)}:${String(Math.floor((timerLeft % 3600) / 60)).padStart(2, "0")}:${String(timerLeft % 60).padStart(2, "0")}`
+                  : `${Math.floor(timerLeft / 60)}:${String(timerLeft % 60).padStart(2, "0")}`}
               </p>
-              <button type="button" onClick={() => setTimerLeft(null)} className="rounded-full bg-[#ff453a]/20 px-6 py-2 font-medium text-[#ff453a]">
+              {store.timer?.label && (
+                <p className="text-[var(--win-dim)]">{store.timer.label}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => save({ ...store, timer: null })}
+                className="rounded-full bg-[#ff453a]/20 px-6 py-2 font-medium text-[#ff453a]"
+              >
                 Cancel
               </button>
             </>
