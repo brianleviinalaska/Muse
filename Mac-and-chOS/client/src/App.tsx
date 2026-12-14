@@ -67,7 +67,7 @@ type WinState
 import { FinderApp, MenuItem, MirroredAppsControls, NotesApp, TerminalApp, TextEditApp } from "./apps1";
 import { CalculatorApp, CalendarApp, ClockApp, PhotosApp } from "./apps2";
 import { SafariApp } from "./safari";
-import { SpotifyApp } from "./spotify";
+import { SpotifyApp, handleSpotifyOAuthCallback } from "./spotify";
 import { MuseApp, RavenCall } from "./muse";
 import {
 BluetoothDevices,
@@ -122,20 +122,17 @@ interface Toast {
 
 const MENU_NAMES = ["File", "Edit", "View", "Window", "Help"] as const;
 
-// The signed-in account for THIS person. A new person starts with no
-// session — signed out, never on Brian's account by default — and
-// signs in (or creates an account) with their own email at the login
-// screen. After that, Mac-and-chOS remembers the account server-side,
-// keyed by the person's Muse identity (resumeSession): the shell's
-// sandboxed frame does not keep localStorage between opens, so
-// browser storage alone forgot every sign-in. Reopening resumes that
-// account's desktop (unless "Keep me signed in on this device" was
-// turned off), and the login screen preselects the last account after
-// log out, restart, or shut down. Logging out revokes the session and
-// stops the resume; only the identity stays remembered for the
-// picker. localStorage below is the fallback for standalone mode,
-// where there is no Muse viewer but storage does persist.
-const SESSION_KEY = "mac-and-chos.session.v1";
+// Nobody is signed in by default — ever. Every open of Mac-and-chOS
+// starts signed out at the login screen, including on a device that
+// has never opened it: there is no automatic sign-in, no stored
+// session token, and no server-side resume tied to the viewer's Muse
+// identity (that feature signed Brian in as himself on fresh devices
+// and was removed). A session token exists only in this page's memory
+// after a password sign-in here. All that is remembered between opens
+// is the last account's identity (id, email, name), so the login
+// picker can preselect it — the password is still asked before the
+// desktop, Mail, or Spotify opens. Logging out revokes the session.
+const LEGACY_SESSION_KEY = "mac-and-chos.session.v1";
 const REMEMBERED_ACCOUNT_KEY = "mac-and-chos.remembered-account.v1";
 
 interface RememberedAccount {
@@ -144,31 +141,11 @@ interface RememberedAccount {
   name: string;
 }
 
-function loadSession(): { email: string; token: string } {
-  try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return { email: "", token: "" };
-    const parsed = JSON.parse(raw) as { email?: unknown; token?: unknown };
-    return {
-      email: typeof parsed.email === "string" ? parsed.email : "",
-      token: typeof parsed.token === "string" ? parsed.token : "",
-    };
-  } catch {
-    return { email: "", token: "" };
-  }
-}
-
-function storeSession(email: string, token: string) {
-  try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ email, token }));
-  } catch {
-    /* storage unavailable */
-  }
-}
-
+// Purge any session token an older build stored in this browser, so
+// it can never sign anyone in again.
 function clearStoredSession() {
   try {
-    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(LEGACY_SESSION_KEY);
   } catch {
     /* storage unavailable */
   }
@@ -204,14 +181,11 @@ function storeRememberedAccount(account: RememberedAccount) {
 
 export function App() {
   const queryClient = useQueryClient();
-  const [session, setSession] = useState(loadSession);
+  // Always starts signed out; only a password sign-in in this page
+  // fills this in.
+  const [session, setSession] = useState({ email: "", token: "" });
   const sessionEmail = session.email;
   const sessionToken = session.token;
-  // Whether this device keeps the session between visits ("Keep me
-  // signed in on this device"). True when a stored session was found.
-  const [sessionRemembered, setSessionRemembered] = useState(
-    () => Boolean(loadSession().token),
-  );
   const [rememberedAccount, setRememberedAccount] =
     useState<RememberedAccount | null>(loadRememberedAccount);
   const stateQuery = useQuery({
@@ -289,6 +263,25 @@ export function App() {
   const [now, setNow] = useState(new Date());
   const [battery, setBattery] = useState<{ level: number; charging: boolean } | null>(null);
   const [dockHover, setDockHover] = useState<number | null>(null);
+    const [dockRevealed, setDockRevealed] = useState(false);
+  // Auto-hide: once revealed, moving the pointer away from the Dock
+  // edge hides it again (pointerleave on the Dock alone can miss
+  // fast moves).
+  useEffect(() => {
+    if (!dockRevealed) return;
+    const onMove = (e: PointerEvent) => {
+      const pos = settings["dockPosition"] ?? "bottom";
+      const away =
+        pos === "left"
+          ? e.clientX > 150
+          : pos === "right"
+            ? e.clientX < window.innerWidth - 150
+            : e.clientY < window.innerHeight - 150;
+      if (away && settings["dockAutohide"] !== "off") setDockRevealed(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    return () => window.removeEventListener("pointermove", onMove);
+  }, [dockRevealed, settings]);
   const [realFullscreen, setRealFullscreen] = useState(false);
   const [fsFallback, setFsFallback] = useState(false);
   const isFullscreen = realFullscreen || fsFallback;
@@ -296,52 +289,34 @@ export function App() {
   const [localMacApps, setLocalMacApps] = useState(false);
   const [messagesBridge, setMessagesBridge] = useState(false);
   const [mailBridge, setMailBridge] = useState(false);
+  const [spotifyBridge, setSpotifyBridge] = useState(false);
   const [standalone, setStandalone] = useState(false);
   const [loginReason, setLoginReason] = useState<"boot" | "lock" | "logout" | "sleep">("boot");
-  // Reopening Mac-and-chOS resumes the remembered account's desktop.
-  // An in-app Restart / Shut Down instead lands on the login screen
-  // (with that account preselected), like a real Mac.
-  const [bootResume, setBootResume] = useState(true);
   const [screenSaverOn, setScreenSaverOn] = useState(false);
   const bootStartRef = useRef(0);
-  // Server-side remembered sign-in (keyed by Muse viewer): asked once
-  // on open when browser storage has no session — in the Muse shell
-  // it never does, which is why sign-ins used to be forgotten. The
-  // boot screen waits for this check before choosing desktop vs login.
-  const resumeTriedRef = useRef(false);
-  const [resumeSettled, setResumeSettled] = useState(
-    () => Boolean(loadSession().token),
-  );
-  const tryResume = useCallback(async () => {
-    if (resumeTriedRef.current) return;
-    resumeTriedRef.current = true;
-    try {
-      const res = await api.resumeSession({});
-      if (res.remembered) {
-        setRememberedAccount(res.remembered);
-        storeRememberedAccount(res.remembered);
-      }
-      if (res.account && res.token) {
-        setSessionRemembered(true);
-        storeSession(res.account.email, res.token);
-        setSession({ email: res.account.email, token: res.token });
-        await queryClient
-          .fetchQuery({
-            queryKey: ["state", res.account.email],
-            queryFn: () => api.getState({ token: res.token }),
-          })
-          .catch(() => undefined);
-      }
-    } catch {
-      /* no remembered sign-in reachable — login screen it is */
-    } finally {
-      setResumeSettled(true);
-    }
-  }, [queryClient]);
+  // The remembered identity (for preselecting an account in the login
+  // picker) is asked once on open. It can never sign anyone in: the
+  // server returns no session token, on a fresh device or any other.
+  // The boot screen waits for it so the picker does not flash.
+  const identityTriedRef = useRef(false);
+  const [identitySettled, setIdentitySettled] = useState(false);
   useEffect(() => {
-    if (!loadSession().token) void tryResume();
-    // Once on open only: log out / restart must not silently resume.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (identityTriedRef.current) return;
+    identityTriedRef.current = true;
+    clearStoredSession();
+    void (async () => {
+      try {
+        const res = await api.resumeSession({});
+        if (res.remembered) {
+          setRememberedAccount(res.remembered);
+          storeRememberedAccount(res.remembered);
+        }
+      } catch {
+        /* no remembered identity reachable — plain login picker */
+      } finally {
+        setIdentitySettled(true);
+      }
+    })();
   }, []);
   const zRef = useRef(10);
   const winIdRef = useRef(1);
@@ -354,8 +329,8 @@ export function App() {
   }, []);
 
   // Keep the remembered identity in step with the signed-in account
-  // (name/email can change in Settings; the session token is what
-  // actually authenticates, the stored email is just a label).
+  // (name/email can change in Settings). Identity only — the session
+  // token itself is never stored anywhere.
   useEffect(() => {
     if (!account || !sessionToken) return;
     const remembered = {
@@ -371,92 +346,42 @@ export function App() {
         : remembered,
     );
     storeRememberedAccount(remembered);
-    if (sessionRemembered) storeSession(account.email, sessionToken);
     if (sessionEmail !== account.email) {
       setSession({ email: account.email, token: sessionToken });
     }
-  }, [account, sessionToken, sessionEmail, sessionRemembered]);
+  }, [account, sessionToken, sessionEmail]);
 
+  // Boot always lands on the login screen, signed out — first open,
+  // reopen, Restart, and power-on alike. Nobody reaches a desktop
+  // without signing in here, with their password.
   useEffect(() => {
     if (phase !== "boot") {
       bootStartRef.current = 0;
       return;
     }
     if (!bootStartRef.current) bootStartRef.current = Date.now();
-    // Wait for the account check so a remembered session can resume
-    // straight to its desktop instead of flashing the login picker,
-    // but finish as soon as it lands (the boot screen is a beat, not
-    // a wait). A slow or failed check still lands on the login screen.
     const bootElapsed = Date.now() - bootStartRef.current;
     let settled = false;
     const finish = (force = false) => {
       if (settled) return;
-      if (bootResume && sessionToken && account) {
-        settled = true;
-        setPhase("desktop");
-        return;
-      }
-      // Still waiting on the server-side remembered-sign-in check.
-      if (bootResume && !resumeSettled && !force) return;
-      if (
-        bootResume &&
-        sessionToken &&
-        stateQuery.isSuccess &&
-        !account &&
-        !resumeTriedRef.current
-      ) {
-        // The stored token expired or was revoked elsewhere: forget
-        // it and fall back to the remembered sign-in before giving
-        // up to the login screen.
-        clearStoredSession();
-        setSessionRemembered(false);
-        setSession({ email: "", token: "" });
-        setResumeSettled(false);
-        void tryResume();
-        return;
-      }
+      // Still waiting on the remembered-identity / account-list check.
+      if (!force && (!identitySettled || stateQuery.isPending)) return;
       settled = true;
-      if (
-        bootResume &&
-        sessionToken &&
-        stateQuery.isSuccess &&
-        !account
-      ) {
-        // Dead token and nothing remembered: keep the account
-        // preselected at the login screen.
-        clearStoredSession();
-        setSessionRemembered(false);
-        setSession({ email: "", token: "" });
-      }
       setPhase("login");
     };
     const giveUp = setTimeout(
       () => finish(true),
       Math.max(0, 6000 - bootElapsed),
     );
-    if (stateQuery.isSuccess || stateQuery.isError) {
-      const t = setTimeout(
-        () => finish(),
-        Math.max(0, 350 - bootElapsed),
-      );
-      return () => {
-        clearTimeout(giveUp);
-        clearTimeout(t);
-      };
-    }
+    const t = setTimeout(
+      () => finish(),
+      Math.max(0, 350 - bootElapsed),
+    );
     return () => {
       clearTimeout(giveUp);
+      clearTimeout(t);
     };
-  }, [
-    phase,
-    bootResume,
-    sessionToken,
-    account,
-    resumeSettled,
-    tryResume,
-    stateQuery.isSuccess,
-    stateQuery.isError,
-  ]);
+  }, [phase, identitySettled, stateQuery.isPending]);
 
   useEffect(() => {
     const nav = navigator as Navigator & {
@@ -656,29 +581,6 @@ export function App() {
     setPhase("login");
   }, []);
 
-  // "Keep me signed in on this device" (Users & Groups): store or drop
-  // this browser's session token. Turning it off keeps the current
-  // desktop signed in until log out / close, but the next visit starts
-  // at the login screen with this account preselected.
-  const setRememberOnDevice = useCallback(
-    (remember: boolean) => {
-      setSessionRemembered(remember);
-      if (remember && account && sessionToken) {
-        storeSession(account.email, sessionToken);
-      } else if (!remember) {
-        clearStoredSession();
-      }
-      // The server-side remembered sign-in is what actually survives
-      // reopening in the Muse shell; keep it in step with the toggle.
-      if (sessionToken) {
-        void api
-          .setRememberedSignIn({ token: sessionToken, remember })
-          .catch(() => undefined);
-      }
-    },
-    [account, sessionToken],
-  );
-
   // ---- optimistic state updates + server persistence ----
   const patchState = useCallback(
     (updater: (s: State) => State) => {
@@ -720,30 +622,106 @@ export function App() {
     [patchState, persist],
   );
 
-  // Mirrored apps from Brian's real Mac (see os.tsx). Persisted in
-  // settings; deduped against installed apps and each other.
-  const mirroredApps = useMemo(
+  // Mirrored apps from Brian's real Mac (see os.tsx). Persisted per
+  // account in settings; deduped against installed apps and each
+  // other. In standalone mode the local server scans /Applications,
+  // ~/Applications, and /System/Applications and serves the list.
+  //
+  // Timing matters: Mac-and-chOS always starts signed out, so the
+  // scan result is held independently of any account and merged into
+  // the signed-in account's settings only after sign-in, once that
+  // account's state has loaded. (The old code scanned once on mount,
+  // before login, and tried to save with no session token — the save
+  // failed and sign-in then overwrote it, so Launchpad never showed
+  // the physical apps.) The scan re-runs after sign-in and whenever
+  // Launchpad opens, and scanned apps show in Launchpad immediately,
+  // even while their save is still in flight.
+  const persistedMirroredApps = useMemo(
     () => parseMirroredApps(settings["mirroredApps.v1"]),
     [settings],
   );
+  // Physical apps the person removed: rescans must not bring them back.
+  const hiddenMirroredNames = useMemo<string[]>(() => {
+    try {
+      const rows = JSON.parse(settings["mirroredHidden.v1"] ?? "[]") as unknown;
+      return Array.isArray(rows)
+        ? rows.filter((r): r is string => typeof r === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }, [settings]);
+  const [localAppsList, setLocalAppsList] = useState<
+    Array<{ name: string; path?: string; icon?: string }>
+  >([]);
+  const mirroredApps = useMemo<MirroredApp[]>(() => {
+    const hidden = new Set(hiddenMirroredNames);
+    const installedNames = new Set(
+      INSTALLED_APPS.map((a) => a.name.toLowerCase()),
+    );
+    const seen = new Set<string>();
+    const out: MirroredApp[] = [];
+    for (const app of persistedMirroredApps) {
+      const key = app.name.toLowerCase();
+      if (hidden.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(app);
+    }
+    for (const item of localAppsList) {
+      const clean = item.name.replace(/\.app$/i, "").trim();
+      const key = clean.toLowerCase();
+      if (!clean || installedNames.has(key) || hidden.has(key) || seen.has(key))
+        continue;
+      seen.add(key);
+      out.push(makeMirroredApp(clean, "local", item));
+    }
+    return out;
+  }, [persistedMirroredApps, hiddenMirroredNames, localAppsList]);
+  const persistedMirroredRef = useRef(persistedMirroredApps);
+  persistedMirroredRef.current = persistedMirroredApps;
+  const hiddenMirroredRef = useRef(hiddenMirroredNames);
+  hiddenMirroredRef.current = hiddenMirroredNames;
+  const mirroredAppsRef = useRef(mirroredApps);
+  mirroredAppsRef.current = mirroredApps;
+
   const saveMirroredApps = useCallback(
-    (apps: MirroredApp[]) => {
+    (apps: MirroredApp[], hidden: string[] = hiddenMirroredRef.current) => {
       const value = JSON.stringify(apps.slice(0, 300));
+      const hiddenValue = JSON.stringify(hidden.slice(0, 300));
       patchState((st) => ({
         ...st,
-        settings: { ...st.settings, "mirroredApps.v1": value },
+        settings: {
+          ...st.settings,
+          "mirroredApps.v1": value,
+          "mirroredHidden.v1": hiddenValue,
+        },
       }));
-      persist(api.setSetting({ key: "mirroredApps.v1", value, token: sessionToken }));
+      if (!sessionToken) return;
+      // Sequential, not concurrent: the standalone data layer stores
+      // whole state in localStorage, so parallel saves can clobber
+      // each other and lose the mirrored-apps list.
+      persist(
+        api
+          .setSetting({ key: "mirroredApps.v1", value, token: sessionToken })
+          .then(() =>
+            api.setSetting({
+              key: "mirroredHidden.v1",
+              value: hiddenValue,
+              token: sessionToken,
+            }),
+          ),
+      );
     },
     [patchState, persist, sessionToken],
   );
   const addMirroredApps = useCallback(
     (
-      list: Array<{ name: string; path?: string; color?: string; symbol?: string }>,
+      list: Array<{ name: string; path?: string; color?: string; symbol?: string; icon?: string }>,
       source: MirroredApp["source"],
     ): number => {
       const installedNames = new Set(INSTALLED_APPS.map((a) => a.name.toLowerCase()));
-      const seen = new Set(mirroredApps.map((a) => a.name.toLowerCase()));
+      const persisted = persistedMirroredRef.current;
+      const seen = new Set(persisted.map((a) => a.name.toLowerCase()));
       const fresh: MirroredApp[] = [];
       for (const item of list) {
         const clean = item.name.replace(/\.app$/i, "").trim();
@@ -752,33 +730,52 @@ export function App() {
         seen.add(clean.toLowerCase());
         fresh.push(makeMirroredApp(clean, source, item));
       }
-      if (fresh.length > 0) saveMirroredApps([...mirroredApps, ...fresh]);
+      // Explicitly adding/importing an app un-hides it.
+      const unhide = new Set(list.map((i) => i.name.replace(/\.app$/i, "").trim().toLowerCase()));
+      const hidden = hiddenMirroredRef.current.filter((n) => !unhide.has(n));
+      if (fresh.length > 0 || hidden.length !== hiddenMirroredRef.current.length)
+        saveMirroredApps([...persisted, ...fresh], hidden);
       return fresh.length;
     },
-    [mirroredApps, saveMirroredApps],
+    [saveMirroredApps],
   );
   const removeMirroredApp = useCallback(
-    (id: string) => saveMirroredApps(mirroredApps.filter((a) => a.id !== id)),
-    [mirroredApps, saveMirroredApps],
+    (id: string) => {
+      const target = mirroredAppsRef.current.find((a) => a.id === id);
+      const hidden = target
+        ? [...new Set([...hiddenMirroredRef.current, target.name.toLowerCase()])]
+        : hiddenMirroredRef.current;
+      saveMirroredApps(
+        persistedMirroredRef.current.filter((a) => a.id !== id),
+        hidden,
+      );
+    },
+    [saveMirroredApps],
   );
-  // Standalone mode on Brian's Mac: the local server scans
-  // /Applications and serves the list, so mirroring is automatic.
-  // In the Muse space (inside an iframe) this never runs — a browser
-  // space cannot read his Mac, and the import flow covers that case.
-  const localSyncRef = useRef(false);
-  useEffect(() => {
-    if (localSyncRef.current) return;
+
+  // Standalone mode on Brian's Mac: the local server scans the real
+  // Applications folders and serves the list, so mirroring is
+  // automatic. In the Muse space (inside an iframe) this never runs —
+  // a browser space cannot read his Mac, and the import flow in
+  // Launchpad covers that case.
+  const localSyncInFlightRef = useRef(false);
+  const localSyncAtRef = useRef(0);
+  const syncLocalApps = useCallback(async (force = false) => {
     if (typeof window === "undefined" || window.self !== window.top) return;
     // Only the standalone server on Brian's own Mac serves this; never
     // probe for it from the Muse space or any hosted copy.
     if (!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)) return;
-    localSyncRef.current = true;
-    void (async () => {
+    if (localSyncInFlightRef.current) return;
+    if (!force && Date.now() - localSyncAtRef.current < 4000) return;
+    localSyncInFlightRef.current = true;
+    localSyncAtRef.current = Date.now();
+    try {
       // Standalone bridges: the local server reports whether it can
       // send through the real Messages / Mail apps on this Mac.
       for (const [endpoint, apply] of [
         ["./api/messages-bridge", setMessagesBridge],
         ["./api/mail-bridge", setMailBridge],
+        ["./api/spotify-bridge", setSpotifyBridge],
       ] as const) {
         try {
           const res = await fetch(endpoint, {
@@ -799,19 +796,94 @@ export function App() {
         try {
           const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
           if (!res.ok) continue;
-          const list = parseAppsImport(await res.text());
-          if (list.length === 0) continue;
+          const text = await res.text();
+          // Only a real JSON app list counts — never an HTML fallback.
+          let shapeOk = false;
+          try {
+            const data = JSON.parse(text) as unknown;
+            shapeOk =
+              Array.isArray(data) ||
+              Array.isArray((data as { apps?: unknown }).apps);
+          } catch {
+            shapeOk = false;
+          }
+          if (!shapeOk) continue;
+          const list = parseAppsImport(text);
           setLocalMacApps(true);
           setStandalone(true);
-          addMirroredApps(list, "local");
+          setLocalAppsList((prev) =>
+            JSON.stringify(prev) === JSON.stringify(list) ? prev : list,
+          );
           return;
         } catch {
           /* not standalone mode */
         }
       }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    } finally {
+      localSyncInFlightRef.current = false;
+    }
   }, []);
+  // Scan on open (result held until sign-in), again after sign-in, and
+  // again whenever Launchpad opens — never only once before login.
+  useEffect(() => {
+    void syncLocalApps();
+  }, [syncLocalApps]);
+  // Standalone Spotify sign-in returns here (signed out, as always):
+  // finish the OAuth exchange and keep the tokens on this Mac only,
+  // for Brian's account only. No-op in the Muse space.
+  useEffect(() => {
+    void handleSpotifyOAuthCallback();
+  }, []);
+  const signedInEmail = account?.email ?? "";
+  useEffect(() => {
+    if (signedInEmail && sessionToken) void syncLocalApps(true);
+  }, [signedInEmail, sessionToken, syncLocalApps]);
+  const mergeAttemptRef = useRef<{ signature: string; at: number }>({
+    signature: "",
+    at: 0,
+  });
+  useEffect(() => {
+    if (overlay !== "launchpad") return;
+    mergeAttemptRef.current = { signature: "", at: 0 };
+    void syncLocalApps(true);
+  }, [overlay, syncLocalApps]);
+
+  // Merge the scanned physical apps into the signed-in account's
+  // persisted mirrored apps. Runs only with a loaded account and a
+  // session token, against the latest persisted list, so account-state
+  // loading cannot overwrite it; if a refetch ever reverts the list,
+  // this runs again and re-merges.
+  useEffect(() => {
+    if (!account || !sessionToken || localAppsList.length === 0) return;
+    const installedNames = new Set(INSTALLED_APPS.map((a) => a.name.toLowerCase()));
+    const hidden = new Set(hiddenMirroredNames);
+    const persistedNames = new Set(
+      persistedMirroredApps.map((a) => a.name.toLowerCase()),
+    );
+    const missing: MirroredApp[] = [];
+    for (const item of localAppsList) {
+      const clean = item.name.replace(/\.app$/i, "").trim();
+      const key = clean.toLowerCase();
+      if (!clean || installedNames.has(key) || hidden.has(key) || persistedNames.has(key))
+        continue;
+      persistedNames.add(key);
+      missing.push(makeMirroredApp(clean, "local", item));
+    }
+    if (missing.length === 0) return;
+    const signature = `${account.email}|${missing.map((a) => a.name.toLowerCase()).join(",")}|${persistedMirroredApps.length}`;
+    const last = mergeAttemptRef.current;
+    if (last.signature === signature && Date.now() - last.at < 10000) return;
+    mergeAttemptRef.current = { signature, at: Date.now() };
+    saveMirroredApps([...persistedMirroredApps, ...missing]);
+  }, [
+    account,
+    sessionToken,
+    localAppsList,
+    persistedMirroredApps,
+    hiddenMirroredNames,
+    saveMirroredApps,
+  ]);
+
   // Sends one iMessage through the standalone local server, which hands
   // it to the real Messages app on Brian's Mac (AppleScript). Only ever
   // called from Brian's explicit Send click in Messages; never automatic.
@@ -897,20 +969,37 @@ export function App() {
       hasPassword: state.hasPassword,
       lockScreen,
       signOut: () => powerActionRef.current("logout"),
-      rememberOnDevice: sessionRemembered,
-      setRememberOnDevice,
       openCall: () => setOverlay("siri"),
       openApp: (app, opts) => openApp(app, opts),
       mirroredApps,
       addMirroredApps,
       removeMirroredApp,
-      openMirroredApp: (app) => openApp("mirrored", { path: app.id, title: app.name }),
+      openMirroredApp: (app) => {
+        // Standalone on the physical Mac: clicking a mirrored real
+        // app launches it, like Launchpad on a real Mac. In the Muse
+        // space (which cannot scan or launch Mac apps) it opens the
+        // mirrored-app window explaining the import fallback.
+        if (localMacApps && (app.source === "local" || app.path)) {
+          setOverlay(null);
+          notify("Applications", `Opening ${app.name} on your Mac…`);
+          void launchMirroredApp(app).then((ok) => {
+            if (!ok)
+              notify(
+                "Applications",
+                `Couldn't open ${app.name} from Mac-and-chOS. Open it from your Mac's Dock or Applications folder.`,
+              );
+          });
+          return;
+        }
+        openApp("mirrored", { path: app.id, title: app.name });
+      },
       localMacApps,
       launchMirroredApp,
       messagesBridge,
       sendIMessage,
       standalone,
       mailBridge,
+      spotifyBridge,
       sendMail,
       openFile: (path) => openFile(path),
       writeFile: (path, content) => {
@@ -1012,11 +1101,14 @@ export function App() {
           })
           .catch(() => notify("Photos", `Could not import ${file.name}.`));
       },
+      refreshFiles: async () => {
+        await queryClient.invalidateQueries({ queryKey: ["state"] });
+      },
       notify,
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, sessionRemembered, setRememberOnDevice, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, sendMail],
+    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, spotifyBridge, sendMail],
   );
 
   // ---- window management ----
@@ -1297,25 +1389,22 @@ export function App() {
       // Restart lands on the login screen like a real Mac — the last
       // account stays preselected, but the password (if any) is asked.
       setWindows([]);
-      setBootResume(false);
       setLoginReason("boot");
       setPhase("boot");
     } else if (action === "shutdown") {
       setWindows([]);
-      setBootResume(false);
       setLoginReason("boot");
       setPhase("off");
     } else if (action === "lock") {
       setLoginReason("lock");
       setPhase("login");
     } else {
-      // Log out: revoke and clear this browser's session so nobody is
-      // signed in. The account itself stays remembered on this device
-      // and is preselected at the login screen.
+      // Log out: revoke the session so nobody is signed in. The
+      // account's identity stays preselected at the login screen,
+      // with its password still required.
       setWindows([]);
       void api.signOut({ token: sessionToken }).catch(() => undefined);
       clearStoredSession();
-      setSessionRemembered(false);
       setSession({ email: "", token: "" });
       setLoginReason("logout");
       setPhase("login");
@@ -1358,14 +1447,11 @@ export function App() {
     saverPreviewRef.current = v;
   }, [settings]);
 
-  // A successful sign-in (or unlock): remember the account on this
-  // device, keep the session here too unless they turned that off,
-  // load that account's own desktop, then show it.
-  const enterDesktop = async (
-    signedIn: AccountInfo,
-    token: string,
-    remember = true,
-  ) => {
+  // A successful password sign-in (or unlock): remember the account's
+  // identity for the login picker, load that account's own desktop,
+  // then show it. The session token stays in this page's memory only,
+  // so the next open — here or on a fresh device — starts signed out.
+  const enterDesktop = async (signedIn: AccountInfo, token: string) => {
     const remembered = {
       id: signedIn.id,
       email: signedIn.email,
@@ -1373,15 +1459,7 @@ export function App() {
     };
     setRememberedAccount(remembered);
     storeRememberedAccount(remembered);
-    setSessionRemembered(remember);
-    if (remember) storeSession(signedIn.email, token);
-    else clearStoredSession();
-    // Record (or clear) the server-side remembered sign-in for this
-    // viewer. Sign-in already records it; this also covers unlocking
-    // from the lock screen with the toggle changed.
-    void api
-      .setRememberedSignIn({ token, remember })
-      .catch(() => undefined);
+    clearStoredSession();
     if (signedIn.email !== sessionEmail || token !== sessionToken) {
       setSession({ email: signedIn.email, token });
       await queryClient
@@ -1466,7 +1544,6 @@ export function App() {
           sessionAccount={account}
           sessionToken={sessionToken}
           rememberedAccount={rememberedAccount}
-          sessionRemembered={sessionRemembered}
           reason={loginReason}
           now={now}
           onEnter={enterDesktop}
@@ -1618,7 +1695,9 @@ export function App() {
           {(() => {
             const pos = settings["dockPosition"] ?? "bottom";
             const vertical = pos === "left" || pos === "right";
-            const autohide = settings["dockAutohide"] === "on";
+            // Auto-hide is the default, like a real Mac; only an
+            // explicit "off" in Settings keeps the Dock always shown.
+            const autohide = settings["dockAutohide"] !== "off";
             const wrapCls =
               pos === "left"
                 ? "absolute inset-y-0 left-0 z-[120] flex items-center"
@@ -1628,37 +1707,61 @@ export function App() {
             const runningExtra = Array.from(runningApps).filter(
               (a) => !DOCK_APPS.includes(a) && a !== "trash" && a !== "mirrored",
             );
-            const dockList: Array<{ key: string; app: AppId; mirrored?: MirroredApp }> = [
+            // The Dock is built-in pinned/running apps plus Trash —
+            // never a local/physical app, pinned or running (Brian's
+            // rule; physical apps live in Launchpad). runningExtra
+            // already excludes "mirrored", and there is no mirrored
+            // entry type here at all, so saved settings or a rescan
+            // cannot put one back on the bottom bar.
+            const dockList: Array<{ key: string; app: AppId }> = [
               ...DOCK_APPS.map((app) => ({ key: app, app })),
-              ...liveOs.mirroredApps.map((m) => ({
-                key: m.id,
-                app: "mirrored" as AppId,
-                mirrored: m,
-              })),
               ...runningExtra.map((app) => ({ key: app, app })),
             ];
-            const hideCls = !autohide
+            const dockShown = !autohide || dockRevealed;
+            const hideCls = dockShown
               ? ""
               : pos === "left"
-                ? "-translate-x-[calc(100%-12px)] hover:translate-x-0"
+                ? "-translate-x-[calc(100%_-_6px)]"
                 : pos === "right"
-                  ? "translate-x-[calc(100%-12px)] hover:translate-x-0"
-                  : "translate-y-[calc(100%-14px)] hover:translate-y-0";
+                  ? "translate-x-[calc(100%_-_6px)]"
+                  : "translate-y-[calc(100%_-_6px)]";
+            const edgeCls =
+              pos === "left"
+                ? "absolute inset-y-0 left-0 z-[119] w-[10px]"
+                : pos === "right"
+                  ? "absolute inset-y-0 right-0 z-[119] w-[10px]"
+                  : "absolute inset-x-0 bottom-0 z-[119] h-[10px]";
             return (
+              <>
+                {autohide && !dockRevealed && (
+                  <div
+                    aria-hidden
+                    data-dock-edge=""
+                    className={edgeCls}
+                    onPointerEnter={() => setDockRevealed(true)}
+                    onPointerMove={() => setDockRevealed(true)}
+                    onPointerDown={() => setDockRevealed(true)}
+                  />
+                )}
               <div className={wrapCls}>
                 <div
+                  data-dock=""
+                  data-dock-shown={dockShown ? "true" : "false"}
+                  onPointerEnter={() => setDockRevealed(true)}
+                  onPointerLeave={() => {
+                    setDockHover(null);
+                    if (autohide) setDockRevealed(false);
+                  }}
                   className={`pointer-events-auto flex gap-[3px] rounded-[26px] transition-transform duration-300 ${
                     vertical
                       ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-[7px] py-2"
                       : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 pb-[5px] pt-[7px]"
                   } ${hideCls} ${dark ? "mac-glass text-white" : "mac-glass-light text-black/75"}`}
-                  onMouseLeave={() => setDockHover(null)}
                 >
                   {dockList.map((entry, i) => (
                     <DockIcon
                       key={entry.key}
                       app={entry.app}
-                      mirrored={entry.mirrored}
                       baseSize={dockSize}
                       vertical={vertical}
                       scale={
@@ -1666,19 +1769,9 @@ export function App() {
                           ? 1 + 0.55 * Math.exp(-((dockHover - i) ** 2) / 2.2)
                           : 1
                       }
-                      running={
-                        entry.mirrored
-                          ? windows.some(
-                              (w) => w.app === "mirrored" && w.payloadPath === entry.mirrored!.id,
-                            )
-                          : runningApps.has(entry.app)
-                      }
+                      running={runningApps.has(entry.app)}
                       onHover={() => setDockHover(i)}
-                      onClick={() =>
-                        entry.mirrored
-                          ? liveOs.openMirroredApp(entry.mirrored)
-                          : openApp(entry.app)
-                      }
+                      onClick={() => openApp(entry.app)}
                     />
                   ))}
                   <div
@@ -1703,6 +1796,7 @@ export function App() {
                   />
                 </div>
               </div>
+              </>
             );
           })()}
 
@@ -1886,7 +1980,6 @@ function LoginScreen({
   sessionAccount,
   sessionToken,
   rememberedAccount,
-  sessionRemembered,
   reason,
   now,
   onEnter,
@@ -1900,13 +1993,11 @@ function LoginScreen({
   sessionAccount: AccountInfo | null;
   sessionToken: string;
   rememberedAccount: RememberedAccount | null;
-  sessionRemembered: boolean;
   reason: "boot" | "lock" | "logout" | "sleep";
   now: Date;
   onEnter: (
     account: AccountInfo,
     token: string,
-    remember?: boolean,
   ) => Promise<void>;
   onPower: (a: "sleep" | "restart" | "shutdown") => void;
   isFullscreen: boolean;
@@ -1914,11 +2005,10 @@ function LoginScreen({
   requirePasswordOnWake: boolean;
   clock24: boolean;
 }) {
-  // This device remembers the last account signed in here and
-  // preselects it (like a real Mac's login window). A device that has
-  // never signed in starts with nobody preselected — never on the
-  // owner's account by default. Lock/sleep wake returns to the
-  // signed-in account.
+  // Nobody is signed in here. The last account's identity may be
+  // preselected (like a real Mac's login window), but its password is
+  // still required — preselection is not a sign-in, on this device or
+  // a fresh one. Lock/sleep wake returns to the signed-in account.
   const waking = (reason === "lock" || reason === "sleep") && sessionAccount;
   const remembered =
     accounts.find((a) => a.id === rememberedAccount?.id) ?? null;
@@ -1928,11 +2018,6 @@ function LoginScreen({
   );
   const [selected, setSelected] = useState<AccountInfo | null>(
     initialAccount,
-  );
-  // Keep this device signed in between visits. On by default for a
-  // fresh sign-in; unlocking keeps whatever the account already chose.
-  const [keepSignedIn, setKeepSignedIn] = useState(
-    waking ? sessionRemembered : true,
   );
   // After log out the account list reloads a beat after this screen
   // mounts, so the remembered account may only become preselectable
@@ -1978,29 +2063,32 @@ function LoginScreen({
     setTimeout(() => setShake(false), 450);
   };
 
+  const ownerNeedsPasswordSetup = Boolean(
+    selected?.isOwner && !selected.hasPassword,
+  );
   const needsPassword =
-    Boolean(selected?.hasPassword) &&
+    (Boolean(selected?.hasPassword) || ownerNeedsPasswordSetup) &&
     (reason === "boot" || reason === "logout" || requirePasswordOnWake);
 
   const finishSignIn = async (accountEmail: string, accountPassword: string) => {
     const res = await api.signIn({
       email: accountEmail,
       password: accountPassword,
-      remember: keepSignedIn,
+      remember: false,
     });
     if (!res.ok || !res.account) {
       setLoginError(res.error || "Couldn't sign in. Try again.");
       return;
     }
     setError("");
-    await onEnter(res.account, res.token, keepSignedIn);
+    await onEnter(res.account, res.token);
   };
 
   const pickAccount = (account: AccountInfo) => {
     loginTouchedRef.current = true;
     setError("");
     setPassword("");
-    if (account.hasPassword) {
+    if (account.hasPassword || account.isOwner) {
       setSelected(account);
       setMode("password");
       setTimeout(() => passwordRef.current?.focus(), 60);
@@ -2024,7 +2112,7 @@ function LoginScreen({
         ) {
           // Already signed in on this device (lock screen, password
           // not required on wake): click-to-enter.
-          await onEnter(selected, sessionToken, keepSignedIn);
+          await onEnter(selected, sessionToken);
         } else {
           // Remembered account after log out / restart, with no
           // password set: sign in fresh.
@@ -2038,7 +2126,15 @@ function LoginScreen({
       return;
     }
     if (!password) {
-      setLoginError("Enter your password.");
+      setLoginError(
+        ownerNeedsPasswordSetup
+          ? "Set a password for this account to continue."
+          : "Enter your password.",
+      );
+      return;
+    }
+    if (ownerNeedsPasswordSetup && password !== verify) {
+      setLoginError("Those passwords don't match. Try again.");
       return;
     }
     setBusy(true);
@@ -2143,7 +2239,7 @@ function LoginScreen({
           | "#ff453a"
           | "#bf5af2"
           | "#8e8e93",
-        remember: keepSignedIn,
+        remember: false,
       });
       if (!res.ok || !res.account) {
         setError(res.error || "Couldn't create the account. Try again.");
@@ -2152,7 +2248,7 @@ function LoginScreen({
         return;
       }
       setError("");
-      await onEnter(res.account, res.token, keepSignedIn);
+      await onEnter(res.account, res.token);
     } catch {
       setError("Couldn't create the account. Check the email and try again.");
     } finally {
@@ -2173,39 +2269,21 @@ function LoginScreen({
     return (
       <span
         aria-hidden
-        className={`flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white shadow-[0_14px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/45 ${palettes[hash % palettes.length]}`}
+        className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br font-semibold text-white shadow-[0_18px_44px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.4),inset_0_-18px_30px_rgba(0,0,0,0.35)] ring-1 ring-white/50 ${palettes[hash % palettes.length]}`}
         style={{ width: size, height: size, fontSize: size * 0.42 }}
       >
-        {account.name[0]?.toUpperCase() ?? "?"}
+        <span aria-hidden className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/28 to-transparent" />
+        <span className="relative">{account.name[0]?.toUpperCase() ?? "?"}</span>
       </span>
     );
   };
 
   const fieldClass =
-    "h-[38px] w-full rounded-full bg-white/28 px-4 text-center text-[14px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35),inset_0_1px_4px_rgba(0,0,0,0.18)] placeholder-white/75 outline-none backdrop-blur-xl transition focus:bg-white/38 focus:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.5),0_0_0_3px_rgba(255,255,255,0.25)]";
+    "h-[34px] w-full rounded-full bg-white/25 px-4 text-center text-[13.5px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.4),0_4px_18px_rgba(0,0,0,0.25)] placeholder-white/80 outline-none backdrop-blur-2xl transition focus:bg-white/35 focus:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.55),0_0_0_3px_rgba(255,255,255,0.22)]";
   const primaryBtn =
     "h-[38px] w-full rounded-full bg-white/90 text-[14px] font-semibold text-black shadow-[0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl transition hover:bg-white active:scale-[0.98] disabled:opacity-50";
   const ghostBtn =
     "rounded-full bg-white/20 px-4 py-2 text-[13px] font-medium text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.3)] backdrop-blur-xl transition hover:bg-white/32 active:scale-[0.98] disabled:opacity-50";
-
-  const rememberToggle = (onLight = false) => (
-    <label
-      className={`flex cursor-pointer items-center gap-2 text-[13px] font-medium ${
-        onLight
-          ? "text-[#3a3a3c]"
-          : "text-white/90 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]"
-      }`}
-    >
-      <input
-        type="checkbox"
-        aria-label="Keep me signed in on this device"
-        checked={keepSignedIn}
-        onChange={(e) => setKeepSignedIn(e.target.checked)}
-        className="h-4 w-4 shrink-0 accent-[#0a84ff]"
-      />
-      Keep me signed in on this device
-    </label>
-  );
 
   if (mode === "setup") {
     const setupField =
@@ -2564,13 +2642,10 @@ function LoginScreen({
                           </div>
                         ))}
                       </dl>
-                      <div className="mt-4 flex justify-center">
-                        {rememberToggle(true)}
-                      </div>
-                      <p className="mt-3 text-center text-[12.5px] leading-relaxed text-[#6e6e73]">
+                      <p className="mt-4 text-center text-[12.5px] leading-relaxed text-[#6e6e73]">
                         Your desktop, files, and settings are yours alone —
-                        nobody else signs in as you. This device will
-                        remember your account.
+                        nobody else signs in as you. Mac-and-chOS always
+                        starts signed out at the login screen.
                       </p>
                     </div>
                   )}
@@ -2641,7 +2716,7 @@ function LoginScreen({
 
   return (
     <div className="absolute inset-0 flex flex-col items-center overflow-y-auto text-white">
-      <div className="absolute inset-0 bg-black/18 backdrop-blur-[3px]" />
+      <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/5 to-black/50" />
       <button
         type="button"
         aria-label={isFullscreen ? "Exit full screen" : "Enter full screen"}
@@ -2652,10 +2727,10 @@ function LoginScreen({
         {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
       </button>
       <div className="relative mt-[6vh] shrink-0 text-center [text-shadow:0_2px_18px_rgba(0,0,0,0.45)]">
-        <p className="text-[21px] font-semibold tracking-tight">
+        <p className="text-[20px] font-medium tracking-tight text-white/95">
           {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
         </p>
-        <p className="text-[86px] font-bold leading-[1.04] tracking-[-0.02em]">
+        <p className="text-[92px] font-semibold leading-[1.02] tracking-[-0.02em]">
           {now
             .toLocaleTimeString("en-US", {
               hour: "numeric",
@@ -2673,9 +2748,9 @@ function LoginScreen({
               Who's using this Mac?
             </p>
             <p className="mb-5 mt-1 max-w-md text-center text-[13px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-              {remembered
-                ? `This device remembers ${remembered.name}. Pick your account, sign in with your own email, or set up a new account like a new Mac.`
-                : "Nobody is signed in. Pick your account, sign in with your own email, or set up a new account like a new Mac."}
+              Nobody is signed in. Pick your account and enter its
+              password, sign in with your own email, or set up a new
+              account like a new Mac.
             </p>
             <div className="flex max-w-2xl flex-wrap items-start justify-center gap-5">
               {accounts.map((account) => (
@@ -2693,11 +2768,6 @@ function LoginScreen({
                   <span className="max-w-full truncate text-[15px] font-semibold [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
                     {account.name}
                   </span>
-                  {remembered?.id === account.id && (
-                    <span className="rounded-full bg-white/24 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-md">
-                      Last signed in here
-                    </span>
-                  )}
                 </button>
               ))}
             </div>
@@ -2706,8 +2776,7 @@ function LoginScreen({
                 {error}
               </p>
             )}
-            <div className="mt-6">{rememberToggle()}</div>
-            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <div className="mt-6 flex flex-wrap justify-center gap-2.5">
               <button
                 type="button"
                 className={ghostBtn}
@@ -2744,18 +2813,22 @@ function LoginScreen({
             >
               {avatar(selected, 96)}
             </button>
-            <p className="mt-3.5 text-[21px] font-semibold [text-shadow:0_1px_10px_rgba(0,0,0,0.55)]">
+            <p className="mt-4 text-[28px] font-semibold tracking-tight [text-shadow:0_1px_12px_rgba(0,0,0,0.55)]">
               {selected.name}
             </p>
-            {remembered?.id === selected.id && reason !== "lock" && (
+            {reason !== "lock" && reason !== "sleep" && (
               <p className="mt-1 text-[12.5px] font-medium text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-                Welcome back — this device remembered your account.
+                {ownerNeedsPasswordSetup
+                  ? "Set a password for this account to continue — it is never entered without one."
+                  : needsPassword
+                    ? "Enter your password to sign in."
+                    : "Click your picture to sign in."}
               </p>
             )}
             <div className="mb-3.5" />
             {needsPassword ? (
               <form
-                className={`flex w-[280px] max-w-[86vw] items-center gap-2 ${shake ? "mac-shake" : ""}`}
+                className={`flex w-[240px] max-w-[86vw] items-center gap-2 ${ownerNeedsPasswordSetup ? "w-[280px] flex-col items-stretch" : ""} ${shake ? "mac-shake" : ""}`}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void submitPassword();
@@ -2766,28 +2839,42 @@ function LoginScreen({
                   ref={passwordRef}
                   aria-label="Password"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={ownerNeedsPasswordSetup ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     setError("");
                   }}
-                  placeholder="Enter Password"
+                  placeholder={ownerNeedsPasswordSetup ? "Set a password" : "Enter Password"}
                   autoFocus
                   className={fieldClass}
                 />
+                {ownerNeedsPasswordSetup && (
+                  <input
+                    aria-label="Verify password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={verify}
+                    onChange={(e) => {
+                      setVerify(e.target.value);
+                      setError("");
+                    }}
+                    placeholder="Verify password"
+                    className={fieldClass}
+                  />
+                )}
                 <button
                   type="submit"
-                  aria-label="Log in"
+                  aria-label={ownerNeedsPasswordSetup ? "Set password and sign in" : "Log in"}
                   disabled={busy}
-                  className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-white/28 text-[17px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)] backdrop-blur-xl transition hover:bg-white/42 active:scale-95 disabled:opacity-50"
+                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-white/25 text-[16px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.4),0_4px_18px_rgba(0,0,0,0.25)] backdrop-blur-2xl transition hover:bg-white/40 active:scale-95 disabled:opacity-50"
                 >
                   {busy ? "…" : "→"}
                 </button>
               </form>
             ) : (
               <p className="text-[12.5px] text-white/80 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-                Click your picture to enter.
+                No password is set for this account — set one in System Settings › Users & Groups.
               </p>
             )}
             {error && (
@@ -2795,7 +2882,6 @@ function LoginScreen({
                 {error}
               </p>
             )}
-            <div className="mt-4">{rememberToggle()}</div>
             <button
               type="button"
               className="mt-4 text-[13px] font-medium text-white/85 underline-offset-4 [text-shadow:0_1px_8px_rgba(0,0,0,0.6)] hover:underline"
@@ -2855,9 +2941,6 @@ function LoginScreen({
                 {error}
               </p>
             )}
-            <div className="flex justify-center py-0.5">
-              {rememberToggle()}
-            </div>
             <button type="submit" disabled={busy} className={primaryBtn}>
               {busy ? "…" : "Sign In"}
             </button>
@@ -2884,11 +2967,13 @@ function LoginScreen({
           </form>
         )}
 
-        <p className="mt-6 max-w-md px-8 text-center text-[11px] leading-snug text-white/48 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
-          Mac-and-chOS runs in your browser — not a real Mac, so native
-          Mac apps can't run here. Each account's files and settings are
-          its own.
-        </p>
+        {mode !== "password" && (
+          <p className="mt-6 max-w-md px-8 text-center text-[11px] leading-snug text-white/55 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)]">
+            Mac-and-chOS runs in your browser — not a real Mac, so native
+            Mac apps can't run here. Each account's files and settings are
+            its own.
+          </p>
+        )}
         <div className="mt-8 flex gap-11 text-[12px] font-medium">
           {(
             [
@@ -3777,7 +3862,6 @@ function MenuBar({
 
 function DockIcon({
   app,
-  mirrored,
   baseSize,
   scale,
   running,
@@ -3787,7 +3871,6 @@ function DockIcon({
   onClick,
 }: {
   app: AppId;
-  mirrored?: MirroredApp;
   baseSize: number;
   scale: number;
   running: boolean;
@@ -3807,13 +3890,13 @@ function DockIcon({
             vertical ? "left-full ml-3.5" : "-top-11"
           }`}
         >
-          {mirrored ? mirrored.name : appMeta(app).name}
+          {appMeta(app).name}
           {app === "trash" && full ? " (full)" : ""}
         </span>
       )}
       <button
         type="button"
-        aria-label={mirrored ? mirrored.name : appMeta(app).name}
+        aria-label={appMeta(app).name}
         onClick={() => {
           if (!running) {
             setBouncing(true);
@@ -3831,7 +3914,7 @@ function DockIcon({
         }`}
         style={{ width: size, height: size }}
       >
-        {mirrored ? <MirroredIcon app={mirrored} size={size} /> : <AppIcon app={app} size={size} />}
+        <AppIcon app={app} size={size} />
       </button>
       <span
         aria-hidden
@@ -4004,6 +4087,13 @@ function Launchpad({
   const mirrored = os.mirroredApps.filter((a) =>
     a.name.toLowerCase().includes(query.trim().toLowerCase()),
   );
+  // Built-in and physical-Mac apps interleaved alphabetically, like a
+  // real Mac's Launchpad — mirrored apps are not buried after every
+  // built-in where they look missing.
+  const tiles = [
+    ...apps.map((a) => ({ kind: "installed" as const, name: a.name, app: a })),
+    ...mirrored.map((a) => ({ kind: "mirrored" as const, name: a.name, app: a })),
+  ].sort((x, y) => x.name.localeCompare(y.name));
   return (
     <div
       className="mac-launchpad absolute inset-0 z-[170] overflow-y-auto bg-black/30 backdrop-blur-[44px] backdrop-saturate-150"
@@ -4036,39 +4126,54 @@ function Launchpad({
         </div>
         <MirroredAppsControls os={os} dark />
         <div className="grid grid-cols-4 gap-x-6 gap-y-10 sm:grid-cols-5 md:grid-cols-6">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={() => {
-                openApp(a.id);
-                onClose();
-              }}
-              className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
-            >
-              <AppIcon app={a.id} size={76} />
-              <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{a.name}</span>
-              <span
-                aria-hidden
-                className={`-mt-1.5 h-[5px] w-[5px] rounded-full ${runningApps.has(a.id) ? "bg-white shadow-[0_1px_3px_rgba(0,0,0,0.8)]" : "bg-transparent"}`}
-              />
-            </button>
-          ))}
-          {mirrored.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={() => {
-                os.openMirroredApp(a);
-                onClose();
-              }}
-              className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
-            >
-              <MirroredIcon app={a} size={76} />
-              <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{a.name}</span>
-              <span className="-mt-2 text-[10.5px] text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">From your Mac</span>
-            </button>
-          ))}
+          {tiles.map((tile) =>
+            tile.kind === "installed" ? (
+              <button
+                key={tile.app.id}
+                type="button"
+                onClick={() => {
+                  openApp(tile.app.id);
+                  onClose();
+                }}
+                className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
+              >
+                <AppIcon app={tile.app.id} size={76} />
+                <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{tile.app.name}</span>
+                <span
+                  aria-hidden
+                  className={`-mt-1.5 h-[5px] w-[5px] rounded-full ${runningApps.has(tile.app.id) ? "bg-white shadow-[0_1px_3px_rgba(0,0,0,0.8)]" : "bg-transparent"}`}
+                />
+              </button>
+            ) : (
+              <div key={tile.app.id} className="relative flex flex-col items-center">
+                <button
+                  type="button"
+                  aria-label={`Open ${tile.app.name}`}
+                  onClick={() => {
+                    os.openMirroredApp(tile.app);
+                    onClose();
+                  }}
+                  className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
+                >
+                  <MirroredIcon app={tile.app} size={76} />
+                  <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{tile.app.name}</span>
+                  <span className="-mt-2 text-[10.5px] text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">From your Mac</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove ${tile.app.name} from Mac-and-chOS`}
+                  title={`Remove ${tile.app.name} from Mac-and-chOS`}
+                  onClick={() => {
+                    os.removeMirroredApp(tile.app.id);
+                    os.notify("Applications", `Removed ${tile.app.name} from Mac-and-chOS.`);
+                  }}
+                  className="absolute -right-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white shadow ring-1 ring-white/40 backdrop-blur-md transition hover:bg-black/75 active:scale-95"
+                >
+                  <X size={13} strokeWidth={2.6} />
+                </button>
+              </div>
+            ),
+          )}
         </div>
         {apps.length === 0 && mirrored.length === 0 && (
           <p className="text-center text-white/80">No applications found</p>

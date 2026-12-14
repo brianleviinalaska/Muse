@@ -24,6 +24,7 @@ Trash2,
 UserPlus,
 } from "lucide-react";
 import { OWNER_EMAIL, useAppCommand, type AppProps, type OS } from "./os";
+import { isLocalStandalone } from "./devices";
 import { ToolbarBtn } from "./apps1";
 import { api } from "./api";
 import { actionFields } from "./shims";
@@ -225,8 +226,10 @@ interface MailMsg {
   date: string;
   read: boolean;
   starred: boolean;
-  // Gmail messages (Brian's real mailbox, owner account only).
-  source?: "local" | "gmail";
+  // Gmail messages (Brian's real mailbox, owner account only), or
+  // "external": mail read from the real Mail app on Brian's Mac by the
+  // standalone server (received and sent outside Mac-and-chOS).
+  source?: "local" | "gmail" | "external";
   from?: string;
   cc?: string;
   snippet?: string;
@@ -245,6 +248,59 @@ const emailOf = (header: string) => {
 };
 const nameOfHeader = (header: string) =>
   header.replace(/<[^>]*>/, "").replace(/"/g, "").trim() || emailOf(header);
+
+// ---- Standalone history bridges ----
+// In the Muse space there is no access to Brian's Apple ID or his
+// Mac's Mail/Messages stores, so received iMessages and (outside the
+// Gmail sync) received mail cannot appear there. The standalone
+// server on his Mac can read them and serves:
+//   GET ./api/mail-history ->
+//     { available: true, account?: string, messages: [{ id, box:
+//       "inbox"|"sent"|"drafts"|"trash", from, to, cc, subject, body,
+//       snippet, date (ISO), unread, starred, attachments: [names] }] }
+//   GET ./api/messages-history ->
+//     { available: true, threads: [{ id, name, handle, messages:
+//       [{ id, text, date (ISO), fromMe: boolean }] }] }
+//     (the server reads ~/Library/Messages/chat.db; macOS may require
+//     Full Disk Access for the terminal/server process — it should
+//     answer { available: false, error: "…" } then, and that reason
+//     is shown in the app instead of a silent empty list.)
+// Probed only on localhost top-level pages, like every other bridge.
+interface BridgeHistory<T> {
+  available: boolean;
+  error: string;
+  account: string;
+  items: T[];
+  fetchedAt: number;
+}
+
+async function fetchBridgeHistory<T>(
+  endpoint: string,
+  listKey: string,
+): Promise<BridgeHistory<T> | null> {
+  if (!isLocalStandalone()) return null;
+  try {
+    const res = await fetch(endpoint, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    const rows = Array.isArray(data[listKey]) ? (data[listKey] as T[]) : [];
+    return {
+      available: data.available !== false,
+      error: typeof data.error === "string" ? data.error : "",
+      account: typeof data.account === "string" ? data.account : "",
+      items: rows,
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const asRecord = (v: unknown): Record<string, unknown> =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export function MailApp({ os }: AppProps) {
   const [store, setStore] = useStored<{ messages: MailMsg[] }>(os, "app.mail.v1", {
@@ -273,10 +329,13 @@ export function MailApp({ os }: AppProps) {
     queryKey: ["gmail-mail", os.accountEmail],
     queryFn: () => api.getGmailMail({ token: os.sessionToken }),
     enabled: gmailEnabled,
+    // Poll fast while a sync/send runs; keep polling every minute
+    // while Mail is open so mail received or sent outside Mac-and-chOS
+    // shows up without reopening the app.
     refetchInterval: (q) =>
       q.state.data?.status.running || q.state.data?.sendStatus.running
         ? 4000
-        : false,
+        : 60000,
   });
   const gmail = gmailQuery.data;
   const gmailConnected = Boolean(gmail?.connected);
@@ -296,21 +355,58 @@ export function MailApp({ os }: AppProps) {
     }
   };
 
-  // Opening Mail syncs Gmail when the copy is stale: 15 minutes when
-  // connected, 10 minutes when not (so it picks up a fresh connection
-  // without hammering the connector on every open).
-  const autoSyncRef = useRef(false);
+  // Mail received or sent outside Mac-and-chOS must show up here:
+  // sync on open when the copy is more than a couple of minutes old,
+  // and keep checking every minute while Mail stays open (the query
+  // poll above brings the fresh copy in when the sync lands). The
+  // attempt timestamp keeps a failed start from retrying in a loop.
+  const autoSyncAtRef = useRef(0);
   useEffect(() => {
-    if (!gmailEnabled || !gmail || autoSyncRef.current || gmailSyncing) return;
-    const syncedAt = gmail.syncedAt ? Date.parse(gmail.syncedAt) : 0;
-    const staleMs = gmailConnected ? 15 * 60 * 1000 : 10 * 60 * 1000;
-    if (!syncedAt || Date.now() - syncedAt > staleMs) {
-      autoSyncRef.current = true;
-      void refreshGmail();
-    }
-    // refreshGmail is stable enough for this one-shot check
+    if (!gmailEnabled) return;
+    const check = () => {
+      if (!gmail || gmailSyncing) return;
+      if (Date.now() - autoSyncAtRef.current < 90000) return;
+      const syncedAt = gmail.syncedAt ? Date.parse(gmail.syncedAt) : 0;
+      const staleMs = gmailConnected ? 3 * 60 * 1000 : 5 * 60 * 1000;
+      if (!syncedAt || Date.now() - syncedAt > staleMs) {
+        autoSyncAtRef.current = Date.now();
+        void refreshGmail();
+      }
+    };
+    check();
+    const t = setInterval(check, 60000);
+    return () => clearInterval(t);
+    // refreshGmail reads current state; gmail/gmailSyncing are the triggers
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gmailEnabled, gmail, gmailConnected, gmailSyncing]);
+
+  // Standalone on Brian's Mac: the local server can read the real
+  // Mail app's mailbox (received + sent outside Mac-and-chOS) and
+  // serves it at ./api/mail-history. Polled while Mail is open.
+  const [externalMail, setExternalMail] =
+    useState<BridgeHistory<unknown> | null>(null);
+  const [externalRefreshing, setExternalRefreshing] = useState(false);
+  const refreshExternalMail = async () => {
+    if (!os.standalone) return;
+    setExternalRefreshing(true);
+    try {
+      const res = await fetchBridgeHistory<unknown>(
+        "./api/mail-history",
+        "messages",
+      );
+      if (res) setExternalMail(res);
+    } finally {
+      setExternalRefreshing(false);
+    }
+  };
+  useEffect(() => {
+    if (!os.standalone) return;
+    void refreshExternalMail();
+    const t = setInterval(() => void refreshExternalMail(), 30000);
+    return () => clearInterval(t);
+    // refreshExternalMail is recreated per render; standalone is the gate
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [os.standalone]);
 
   // A Gmail send finishes in the background (Brian may approve a card);
   // when its result lands, close the compose and pull the fresh Sent.
@@ -384,7 +480,33 @@ export function MailApp({ os }: AppProps) {
       source: "gmail" as const,
     }),
   );
-  const messages = [...gmailMessages, ...store.messages];
+  const externalMessages: MailMsg[] = (
+    externalMail?.available ? externalMail.items : []
+  ).map((row) => {
+    const m = asRecord(row);
+    const id = asStr(m.id) || uid();
+    const boxRaw = asStr(m.box);
+    return {
+      id: `external:${id}`,
+      box: (["inbox", "drafts", "sent", "trash"].includes(boxRaw)
+        ? boxRaw
+        : "inbox") as MailMsg["box"],
+      to: asStr(m.to),
+      from: asStr(m.from),
+      cc: asStr(m.cc),
+      subject: asStr(m.subject),
+      body: asStr(m.body),
+      snippet: asStr(m.snippet),
+      attachments: Array.isArray(m.attachments)
+        ? m.attachments.filter((a): a is string => typeof a === "string")
+        : [],
+      date: asStr(m.date) || new Date().toISOString(),
+      read: m.unread !== true || overlay.read.includes(id),
+      starred: m.starred === true || overlay.starred.includes(id),
+      source: "external" as const,
+    };
+  });
+  const messages = [...gmailMessages, ...externalMessages, ...store.messages];
   const inBox = messages
     .filter((m) => m.box === box)
     .filter(
@@ -405,8 +527,8 @@ export function MailApp({ os }: AppProps) {
 
   const markRead = (m: MailMsg) => {
     if (m.read) return;
-    if (m.source === "gmail") {
-      const gid = m.id.slice("gmail:".length);
+    if (m.source === "gmail" || m.source === "external") {
+      const gid = m.id.slice(m.id.indexOf(":") + 1);
       setOverlay((o) => ({ ...o, read: [...o.read, gid].slice(-500) }));
     } else {
       update(m.id, { read: true });
@@ -414,8 +536,8 @@ export function MailApp({ os }: AppProps) {
   };
 
   const toggleStar = (m: MailMsg) => {
-    if (m.source === "gmail") {
-      const gid = m.id.slice("gmail:".length);
+    if (m.source === "gmail" || m.source === "external") {
+      const gid = m.id.slice(m.id.indexOf(":") + 1);
       setOverlay((o) => ({
         ...o,
         starred: o.starred.includes(gid)
@@ -547,10 +669,18 @@ export function MailApp({ os }: AppProps) {
                   {gmail?.email || os.accountEmail}
                   <br />
                   {gmailSyncing
-                    ? "Syncing…"
+                    ? "Syncing your Gmail…"
                     : gmail?.syncedAt
-                      ? `Updated ${fmtWhen(gmail.syncedAt)}`
+                      ? `Updated ${fmtWhen(gmail.syncedAt)} · ${gmailMessages.length} messages`
                       : "Connected"}
+                  {!gmailSyncing && gmail?.status.error ? (
+                    <>
+                      <br />
+                      <span className="text-[#ff453a]">
+                        Last sync hit a problem — tap Refresh to retry.
+                      </span>
+                    </>
+                  ) : null}
                 </p>
                 <button
                   type="button"
@@ -567,7 +697,9 @@ export function MailApp({ os }: AppProps) {
                 <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
                   {gmailSyncing
                     ? "Checking your Gmail connection…"
-                    : "Your real Gmail isn't connected yet, so this mailbox is local only."}
+                    : gmail?.error
+                      ? gmail.error
+                      : "Your real Gmail isn't connected yet, so this mailbox is local only."}
                 </p>
                 <a
                   className="mac-btn mac-btn-primary mx-2 mt-2 block px-2 py-[4px] text-center font-semibold"
@@ -598,10 +730,26 @@ export function MailApp({ os }: AppProps) {
               {os.accountEmail}
             </p>
             <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
-              {bridge
-                ? "Connected to Mail on this Mac — Send delivers through the real Mail app."
-                : "Local only — this mailbox lives in Mac-and-chOS and Send only saves here. Use “Send with Mail app” in a message to send for real from your device."}
+              {os.standalone && externalMail?.available
+                ? `Showing mail from Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""} — received and sent, updated ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}. Send delivers through the real Mail app.`
+                : os.standalone && externalMail && !externalMail.available
+                  ? externalMail.error ||
+                    "Mail on this Mac couldn't be read here yet, so this mailbox is local only. Send still delivers through the real Mail app."
+                  : bridge
+                    ? "Connected to Mail on this Mac — Send delivers through the real Mail app."
+                    : "Local only — this mailbox lives in Mac-and-chOS and Send only saves here. Use “Send with Mail app” in a message to send for real from your device."}
             </p>
+            {os.standalone && (
+              <button
+                type="button"
+                className="mac-btn mx-2 mt-2 flex items-center justify-center gap-1.5 px-2 py-[4px] font-medium disabled:opacity-50"
+                disabled={externalRefreshing}
+                onClick={() => void refreshExternalMail()}
+              >
+                <RefreshCw size={13} strokeWidth={2} />
+                {externalRefreshing ? "Refreshing…" : "Refresh"}
+              </button>
+            )}
           </>
         )}
       </aside>
@@ -625,6 +773,18 @@ export function MailApp({ os }: AppProps) {
           >
             <PenSquare size={16} strokeWidth={1.9} />
           </ToolbarBtn>
+          {os.standalone && (
+            <ToolbarBtn
+              label="Refresh mail from this Mac"
+              onClick={() => void refreshExternalMail()}
+            >
+              <RefreshCw
+                size={15}
+                strokeWidth={1.9}
+                className={externalRefreshing ? "animate-spin" : ""}
+              />
+            </ToolbarBtn>
+          )}
           {gmailEnabled && (
             <ToolbarBtn
               label="Refresh Gmail"
@@ -814,7 +974,7 @@ export function MailApp({ os }: AppProps) {
               >
                 <Star size={16} strokeWidth={1.9} fill={selected.starred ? "#ff9f0a" : "none"} className={selected.starred ? "text-[#ff9f0a]" : ""} />
               </ToolbarBtn>
-              {selected.source !== "gmail" && (
+              {selected.source !== "gmail" && selected.source !== "external" && (
                 <ToolbarBtn
                   label={selected.box === "trash" ? "Delete permanently" : "Move to Trash"}
                   onClick={() => {
@@ -876,7 +1036,9 @@ export function MailApp({ os }: AppProps) {
                     </p>
                   ))}
                   <p className="pt-1 text-[11.5px] text-[var(--win-dim)]">
-                    Attachment files stay in Gmail — open Gmail to download them.
+                    {selected.source === "external"
+                      ? "Attachment files stay in Mail on this Mac — open Mail to download them."
+                      : "Attachment files stay in Gmail — open Gmail to download them."}
                   </p>
                 </div>
               )}
@@ -919,6 +1081,12 @@ export function MailApp({ os }: AppProps) {
 interface Thread {
   id: string;
   name: string;
+  // Real conversation read from Messages on Brian's Mac by the
+  // standalone server (received + sent outside Mac-and-chOS). External
+  // threads are merged in for display and never persisted locally;
+  // `handle` is the phone/email the bridge sends to.
+  external?: boolean;
+  handle?: string;
   messages: Array<{
     id: string;
     text: string;
@@ -928,6 +1096,9 @@ interface Thread {
     // the standalone bridge. failed = the bridge reported an error.
     via?: "local" | "imessage";
     failed?: boolean;
+    // Incoming message from the other person (external history).
+    fromThem?: boolean;
+    external?: boolean;
   }>;
 }
 
@@ -986,7 +1157,101 @@ export function MessagesApp({ os }: AppProps) {
     if (cmd.draft !== undefined) setDraft(cmd.draft);
   });
 
-  const threads = [...store.threads].sort((a, b) => {
+  // Standalone on Brian's Mac: real conversations (received and sent
+  // outside Mac-and-chOS) from ./api/messages-history, polled while
+  // Messages is open so new iMessages appear here.
+  const [history, setHistory] = useState<BridgeHistory<unknown> | null>(null);
+  const [historyRefreshing, setHistoryRefreshing] = useState(false);
+  const refreshHistory = async () => {
+    if (!os.standalone) return;
+    setHistoryRefreshing(true);
+    try {
+      const res = await fetchBridgeHistory<unknown>(
+        "./api/messages-history",
+        "threads",
+      );
+      if (res) setHistory(res);
+    } finally {
+      setHistoryRefreshing(false);
+    }
+  };
+  useEffect(() => {
+    if (!os.standalone) return;
+    void refreshHistory();
+    const t = setInterval(() => void refreshHistory(), 15000);
+    return () => clearInterval(t);
+    // refreshHistory is recreated per render; standalone is the gate
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [os.standalone]);
+
+  const externalThreads: Thread[] = (history?.available ? history.items : [])
+    .map((row): Thread | null => {
+      const t = asRecord(row);
+      const handle = asStr(t.handle);
+      const name = asStr(t.name) || handle;
+      if (!name) return null;
+      const msgs = (Array.isArray(t.messages) ? t.messages : [])
+        .map((mr) => {
+          const m = asRecord(mr);
+          const text = asStr(m.text);
+          if (!text) return null;
+          return {
+            id: `ext:${asStr(m.id) || uid()}`,
+            text,
+            date: asStr(m.date) || new Date().toISOString(),
+            fromThem: m.fromMe !== true,
+            external: true,
+          };
+        })
+        .filter((m): m is NonNullable<typeof m> => m !== null)
+        .sort((a, b) => a.date.localeCompare(b.date));
+      return {
+        id: `external:${asStr(t.id) || handle || name}`,
+        name,
+        handle: handle || name,
+        external: true,
+        messages: msgs,
+      };
+    })
+    .filter((t): t is Thread => t !== null);
+
+  // Merge: a local thread with the same name/handle absorbs the real
+  // history (deduping the copy of a bridge-sent message once the real
+  // conversation includes it); other real threads list alongside.
+  const mergedThreads: Thread[] = store.threads.map((local) => {
+    const ext = externalThreads.find(
+      (e) =>
+        e.name.toLowerCase() === local.name.toLowerCase() ||
+        (e.handle && e.handle.toLowerCase() === local.name.toLowerCase()),
+    );
+    if (!ext) return local;
+    const localOnly = local.messages.filter(
+      (m) =>
+        !ext.messages.some(
+          (em) =>
+            em.text === m.text &&
+            !em.fromThem &&
+            Math.abs(Date.parse(em.date) - Date.parse(m.date)) < 180000,
+        ),
+    );
+    return {
+      ...local,
+      handle: ext.handle,
+      messages: [...ext.messages, ...localOnly].sort((a, b) =>
+        a.date.localeCompare(b.date),
+      ),
+    };
+  });
+  for (const ext of externalThreads) {
+    const absorbed = store.threads.some(
+      (local) =>
+        ext.name.toLowerCase() === local.name.toLowerCase() ||
+        (ext.handle && ext.handle.toLowerCase() === local.name.toLowerCase()),
+    );
+    if (!absorbed) mergedThreads.push(ext);
+  }
+
+  const threads = [...mergedThreads].sort((a, b) => {
     const la = a.messages[a.messages.length - 1]?.date ?? "";
     const lb = b.messages[b.messages.length - 1]?.date ?? "";
     return lb.localeCompare(la);
@@ -1043,12 +1308,33 @@ export function MessagesApp({ os }: AppProps) {
     const text = draft.trim();
     if (!text || !active || sending) return;
     setSending(true);
-    const result = await os.sendIMessage(active.name, text);
+    const result = await os.sendIMessage(active.handle || active.name, text);
     setSending(false);
-    appendMessage(active.id, text, "imessage", !result.ok);
+    if (active.external) {
+      // Keep a local copy in a same-named thread until the real
+      // conversation history includes it (merge dedupes it then).
+      const local: Thread = {
+        id: uid(),
+        name: active.name,
+        messages: [
+          {
+            id: uid(),
+            text,
+            date: new Date().toISOString(),
+            via: "imessage",
+            failed: !result.ok,
+          },
+        ],
+      };
+      setStore((s) => ({ threads: [local, ...s.threads] }));
+      setActiveId(local.id);
+    } else {
+      appendMessage(active.id, text, "imessage", !result.ok);
+    }
     if (result.ok) {
       setDraft("");
       os.notify("Messages", `Sent to ${active.name} via Messages on this Mac.`);
+      setTimeout(() => void refreshHistory(), 2500);
     } else {
       os.notify(
         "Messages",
@@ -1152,10 +1438,26 @@ export function MessagesApp({ os }: AppProps) {
       <div className="flex w-[272px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-[46%]">
         <div className="border-b border-[var(--win-border)] px-3 py-2">
           <p role="status" className="text-[11.5px] leading-snug text-[var(--win-dim)]">
-            {bridge
-              ? `Connected to Messages on this Mac — sending as ${identity.phone} (${identity.appleEmail}). Replies stay in the real Messages app.`
-              : `Signed in to iMessage as ${identity.phone} · ${identity.appleEmail}. Local only — messages stay in Mac-and-chOS and are not sent to anyone. Real iMessage needs the standalone version on your Mac.`}
+            {os.standalone && history?.available
+              ? `Connected to Messages on this Mac as ${identity.phone} — your real conversations sync here, received and sent. Updated ${fmtWhen(new Date(history.fetchedAt).toISOString())}.`
+              : os.standalone && history && !history.available
+                ? history.error ||
+                  "Sending works through Messages on this Mac, but reading your conversations here isn't available yet — received messages stay in the real Messages app for now."
+                : bridge
+                  ? `Connected to Messages on this Mac — sending as ${identity.phone} (${identity.appleEmail}).`
+                  : `Signed in to iMessage as ${identity.phone} · ${identity.appleEmail}. Local only in this space — messages stay in Mac-and-chOS and are not sent to anyone, and received iMessages can't be read here. The standalone version on your Mac shows your real conversations.`}
           </p>
+          {os.standalone && (
+            <button
+              type="button"
+              aria-label="Refresh conversations from this Mac"
+              disabled={historyRefreshing}
+              className="mt-1 mr-3 text-[11.5px] font-medium text-[var(--accent)] hover:underline disabled:opacity-50"
+              onClick={() => void refreshHistory()}
+            >
+              {historyRefreshing ? "Refreshing…" : "Refresh conversations"}
+            </button>
+          )}
           <button
             type="button"
             aria-label="Sign out of iMessage"
@@ -1246,17 +1548,19 @@ export function MessagesApp({ os }: AppProps) {
                     : `From ${identity.phone} · local only, not sent`}
                 </p>
               </div>
-              <ToolbarBtn
-                label="Delete conversation"
-                onClick={() => {
-                  setStore((s) => ({
-                    threads: s.threads.filter((t) => t.id !== active.id),
-                  }));
-                  setActiveId(null);
-                }}
-              >
-                <Trash2 size={16} strokeWidth={1.9} />
-              </ToolbarBtn>
+              {!active.external && (
+                <ToolbarBtn
+                  label="Delete conversation"
+                  onClick={() => {
+                    setStore((s) => ({
+                      threads: s.threads.filter((t) => t.id !== active.id),
+                    }));
+                    setActiveId(null);
+                  }}
+                >
+                  <Trash2 size={16} strokeWidth={1.9} />
+                </ToolbarBtn>
+              )}
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-4 py-3">
               {active.messages.length === 0 && (
@@ -1267,21 +1571,33 @@ export function MessagesApp({ os }: AppProps) {
                 </p>
               )}
               {active.messages.map((m, i) => (
-                <div key={m.id} className="flex flex-col items-end">
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${m.fromThem ? "items-start" : "items-end"}`}
+                >
                   <span
-                    className={`max-w-[72%] whitespace-pre-wrap rounded-[18px] rounded-br-[5px] px-3.5 py-2 text-[14px] leading-snug text-white shadow-sm ${
-                      m.failed ? "bg-[#b03a2e]" : "bg-[#0b93f6]"
+                    className={`max-w-[72%] whitespace-pre-wrap px-3.5 py-2 text-[14px] leading-snug shadow-sm ${
+                      m.fromThem
+                        ? "rounded-[18px] rounded-bl-[5px] bg-black/8 text-[var(--win-text)] dark:bg-white/14"
+                        : `rounded-[18px] rounded-br-[5px] text-white ${
+                            m.failed ? "bg-[#b03a2e]" : "bg-[#0b93f6]"
+                          }`
                     }`}
                   >
                     {m.text}
                   </span>
-                  {i === active.messages.length - 1 && (
+                  {i === active.messages.length - 1 && !m.external && (
                     <span className="mt-1 pr-1 text-[11px] text-[var(--win-dim)]">
                       {m.failed
                         ? `Not sent · ${fmtWhen(m.date)}`
                         : m.via === "imessage"
                           ? `Sent via Messages on this Mac · ${fmtWhen(m.date)}`
                           : `Saved in Mac-and-chOS · not sent · ${fmtWhen(m.date)}`}
+                    </span>
+                  )}
+                  {i === active.messages.length - 1 && m.external && (
+                    <span className="mt-1 px-1 text-[11px] text-[var(--win-dim)]">
+                      {fmtWhen(m.date)}
                     </span>
                   )}
                 </div>
@@ -1322,8 +1638,8 @@ export function MessagesApp({ os }: AppProps) {
             title="No conversation selected"
             body={
               bridge
-                ? `Signed in as ${identity.phone} (${identity.appleEmail}). Start a conversation with a phone number or email, then use the Send button — it goes through Messages on this Mac, and replies stay there.`
-                : `Signed in as ${identity.phone} (${identity.appleEmail}). Conversations here are local to Mac-and-chOS — they are not sent to anyone. Mac-and-chOS can't sign into Apple directly; real iMessage sending works in the standalone version on your Mac.`
+                ? `Signed in as ${identity.phone} (${identity.appleEmail}). Start a conversation with a phone number or email, then use the Send button — it goes through Messages on this Mac, and your real conversations sync here.`
+                : `Signed in as ${identity.phone} (${identity.appleEmail}). Conversations here are local to Mac-and-chOS — they are not sent to anyone. Mac-and-chOS can't sign into Apple directly; real iMessage conversations show in the standalone version on your Mac.`
             }
           />
         )}

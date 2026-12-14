@@ -144,10 +144,9 @@ export function MirroredAppsControls({
         <div className={panel}>
           <p className="font-semibold">Auto-mirror your Mac's apps</p>
           <p className={`mt-1 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
-            This browser space can't read your Mac's Applications folder by
-            itself. Run this one script on your Mac and it lists every app
-            for you — then import the file here and they all appear at once.
-            (The standalone version on your Mac syncs automatically.)
+            {os.localMacApps
+              ? "This standalone Mac-and-chOS is running on your Mac, so your real apps from /Applications, ~/Applications, and /System/Applications appear here automatically — and clicking one launches it. The import below is only a fallback."
+              : "The Muse space can't scan your physical Mac's Applications folders. Run this one script on your Mac and it lists every app for you — then import the file here and they all appear at once. (The standalone version on your Mac syncs automatically.)"}
           </p>
           <ol className={`mt-2 list-decimal space-y-1 pl-5 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
             <li>Download “Sync My Mac Apps.command”.</li>

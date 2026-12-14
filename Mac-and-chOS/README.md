@@ -19,13 +19,11 @@ account name, and password, then appearance, accent, and wallpaper)
 onto their own desktop; email, name, and password stay editable later
 in System Settings > Users & Groups, and an email change carries
 their data over. Accounts are local to this desktop — not Apple ID or
-Google sign-in, and no email is sent. Each device remembers the
-account signed in on it ("Keep me signed in on this device", on by
-default, opt out in Users & Groups): reopening resumes that
-account's desktop with a 90-day renewing session, and after log out,
-Restart, or Shut Down the login screen preselects the remembered
-account with its email prefilled — password still asked. A new
-device starts signed out. Boot and login screen, menu bar, magnifying Dock,
+Google sign-in, and no email is sent. There is no automatic
+sign-in: every open starts signed out at the login screen, on this
+Mac and on a device that has never opened Mac-and-chOS, and
+Brianleviinalaska's password is required before its desktop opens.
+The last account may be preselected at login — password still asked. Boot and login screen, menu bar, magnifying Dock,
 draggable/resizable/minimizable windows, Spotlight (Cmd+Space),
 Launchpad with an X to exit, a macOS-style Control Center that
 actually works (Wi-Fi network switching with a macOS-style network
@@ -65,8 +63,10 @@ and catalogs show real data fetched by your browser.
 runs on your own Mac, its local server scans your Applications folders
 (`/Applications`, `~/Applications`, `/System/Applications`) and the
 apps screen, Finder Applications, and Spotlight auto-reflect the apps
-actually on your computer — no typing, no import. Clicking a mirrored
-app can launch the real app. Bluetooth lists this Mac's already-paired
+actually on your computer after you sign in — no typing, no import.
+Clicking a mirrored app in Launchpad launches the real app. (The Muse
+space cannot scan your physical Mac; there, importing the sync-script
+file is the fallback.) Bluetooth lists this Mac's already-paired
 devices (connect/disconnect/forget and radio power use blueutil if
 installed: `brew install blueutil`), and Wi-Fi lists and joins this
 Mac's real networks (passwords are used once and never stored).
@@ -90,20 +90,27 @@ GitHub copy. Account passwords are stored only as salted hashes in your browser,
 and session tokens only as hashes with an expiry.
 
 Note on Mail and Messages: in the Muse space, Mail on Brian's
-account is wired to his real Gmail (inbox/sent/drafts/trash sync and
-sending through Gmail once he connects it; other accounts never see
-it). This standalone copy has no Gmail access — Mail here sends
-through the real Mail app on your Mac instead. Messages opens with an
-iMessage sign-in (Apple Account email and phone number, never a
-password; change or sign out in System Settings > Messages) — in the
-space messages stay local, and standalone sending bridges to the real
-Messages app on your Mac, which is already signed in there.
+account is wired to his real Gmail (inbox/sent/drafts/trash sync,
+including received mail and mail sent from outside Mac-and-chOS;
+other accounts never see it). This standalone copy has no Gmail
+access — instead it reads your real Mail history (received and sent)
+from the Mail app on your Mac and sends through it. Messages opens
+with an iMessage sign-in (Apple Account email and phone number, never
+a password; change or sign out in System Settings > Messages) — in
+the space messages stay local, and standalone reads your real
+Messages history (chat.db; macOS may require Full Disk Access for
+Terminal/Bun) and sends through the real Messages app, which is
+already signed in there.
 
 Note on Spotify: in the Muse space, Your Library shows Brian's real
-Spotify library synced read-only from his connected account. This
-standalone/GitHub copy deliberately contains none of that personal
-library data and has no Spotify account access — search, previews, and
-the "On this Mac-and-chOS" library still work.
+Spotify library synced read-only from his connected account. Brian's
+personal ZIP also bundles a synced copy of that library
+(`personal/spotify-library.json`, served only to his signed-in
+Brianleviinalaska account) so standalone Spotify opens on his
+playlists and Liked Songs out of the box — no Client ID setup. That
+personal file is never in the GitHub copy, and other accounts get
+none of it; without it, search, previews, full-song playback from
+0:00, and the "On this Mac-and-chOS" library still work.
 
 Contributor: Meta Muse.
 

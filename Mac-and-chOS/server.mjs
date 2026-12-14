@@ -17,6 +17,20 @@
 //   GET  /api/wifi-networks                 real networks + current SSID
 //   POST /join-wifi        {ssid,password?} networksetup; password never stored
 //   POST /wifi-power       {on}             networksetup -setairportpower
+//   GET  /api/spotify-bridge                {available} real Spotify app control
+//   POST /api/spotify-control {action,uri?} AppleScript to the Spotify app;
+//                                           play always resets position to 0:00
+//   POST /api/register-session {token,email}  remember a signed-in account
+//                                           (hash only) for owner gating
+//   GET  /api/spotify-library               Brian's bundled library, owner
+//                                           account only (personal/ in ZIP)
+//   GET  /api/app-icon?path=<.app>          real app icon PNG (.icns via sips)
+//   GET  /api/messages-history              real iMessage history (chat.db)
+//   GET  /api/mail-history                  real Mail history (AppleScript)
+//   GET  /api/full-track?title&artist&durationMs
+//                                           server-side official-audio match so
+//                                           songs play in full from 0:00 instead
+//                                           of a mid-song preview clip
 //
 // Safety: binds localhost only, rejects non-local Host headers, never runs
 // shell text from request input (execFile with argument arrays), validates
@@ -26,7 +40,9 @@
 // sending is used — that prompt is expected.
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize } from "node:path";
@@ -367,6 +383,396 @@ async function handleWifiPower(req, res) {
   return json(res, 200, { ok: true, powered: body.on });
 }
 
+
+// ---- Session registry + owner-gated personal Spotify library ----
+// The desktop registers each sign-in (token hash -> account email) so
+// owner-only data is never served to another account. Hashes only,
+// memory only, localhost only.
+const OWNER_EMAIL = "brianleviinalaska@gmail.com";
+const sessions = new Map(); // sha256(token) -> {email, expiresAt}
+const tokenHash = (t) => createHash("sha256").update(String(t)).digest("hex");
+async function handleRegisterSession(req, res) {
+  const body = await readBody(req).catch(() => null);
+  const token = typeof body?.token === "string" ? body.token : "";
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!token || token.length > 200) return json(res, 400, { ok: false, error: "token required" });
+  if (body?.action === "unregister") { sessions.delete(tokenHash(token)); return json(res, 200, { ok: true }); }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json(res, 400, { ok: false, error: "valid email required" });
+  sessions.set(tokenHash(token), { email, expiresAt: Date.now() + 90 * 24 * 3600 * 1000 });
+  return json(res, 200, { ok: true });
+}
+function sessionEmail(req) {
+  const token = String(req.headers["x-mac-and-chos-token"] ?? "");
+  if (!token) return "";
+  const row = sessions.get(tokenHash(token));
+  if (!row || row.expiresAt < Date.now()) { sessions.delete(tokenHash(token)); return ""; }
+  return row.email;
+}
+async function handleSpotifyLibrary(req, res) {
+  // Owner account only; everyone else (and signed-out) gets nothing.
+  if (sessionEmail(req) !== OWNER_EMAIL) {
+    return json(res, 200, { available: false, items: [], error: "Brian's account only." });
+  }
+  try {
+    const raw = await readFile(join(ROOT, "personal", "spotify-library.json"), "utf8");
+    const data = JSON.parse(raw);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return json(res, 200, { available: items.length > 0, asOf: data?.asOf ?? "", items });
+  } catch {
+    return json(res, 200, { available: false, items: [], error: "No bundled Spotify library in this copy." });
+  }
+}
+
+// ---- Real app icons (Launchpad logos) ----
+async function handleAppIcon(url, res) {
+  const path = url.searchParams.get("path") ?? "";
+  const apps = await scanApps();
+  const match = apps.find((a) => a.path === path);
+  if (!match) { res.writeHead(404); return res.end("Unknown app"); }
+  const resources = join(match.path, "Contents", "Resources");
+  let names = [];
+  try { names = await readdir(resources); } catch { /* no Resources */ }
+  // Prefer the bundle's declared icon, then largest .icns, then a PNG.
+  let iconName = "";
+  const plist = await run("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIconFile", join(match.path, "Contents", "Info.plist")], 10000);
+  if (plist.ok) {
+    const declared = plist.stdout.trim();
+    iconName = names.find((n) => n === declared || n === `${declared}.icns`) ?? "";
+  }
+  if (!iconName) {
+    const icns = names.filter((n) => n.toLowerCase().endsWith(".icns"));
+    let best = 0;
+    for (const n of icns) {
+      try { const st = await stat(join(resources, n)); if (st.size > best) { best = st.size; iconName = n; } } catch { /* skip */ }
+    }
+  }
+  const pngName = names.find((n) => n.toLowerCase().endsWith(".png"));
+  const servePng = async (file) => {
+    const data = await readFile(file);
+    res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+    return res.end(data);
+  };
+  if (iconName && IS_MAC) {
+    const cacheDir = join(tmpdir(), "mac-and-chos-icons");
+    await mkdir(cacheDir, { recursive: true }).catch(() => {});
+    const cacheFile = join(cacheDir, `${createHash("sha256").update(match.path).digest("hex")}.png`);
+    if (existsSync(cacheFile)) return servePng(cacheFile);
+    const r = await run("/usr/bin/sips", ["-s", "format", "png", "-Z", "256", join(resources, iconName), "--out", cacheFile], 30000);
+    if (r.ok && existsSync(cacheFile)) return servePng(cacheFile);
+  }
+  if (pngName) return servePng(join(resources, pngName));
+  if (iconName && !IS_MAC && process.env.MAC_AND_CHOS_APPS_DIRS) {
+    // Test mode: a fixture .icns that is really PNG bytes still serves.
+    try { return await servePng(join(resources, iconName)); } catch { /* fall through */ }
+  }
+  res.writeHead(404);
+  return res.end("No icon");
+}
+
+// ---- Real Messages / Mail history (received + sent outside) ----
+async function handleMessagesHistory(res) {
+  const fixture = await fixtureJson("MAC_AND_CHOS_MESSAGES_FIXTURE");
+  if (fixture) return json(res, 200, fixture);
+  if (!IS_MAC) return json(res, 200, { available: false, threads: [], error: "Real iMessage history only works in the standalone app on your Mac." });
+  const db = join(homedir(), "Library", "Messages", "chat.db");
+  const sql = [
+    "SELECT c.ROWID, COALESCE(c.display_name,''), COALESCE(h.id,''),",
+    " m.ROWID, COALESCE(m.text,''), m.date, m.is_from_me",
+    "FROM message m",
+    "JOIN chat_message_join cmj ON cmj.message_id = m.ROWID",
+    "JOIN chat c ON c.ROWID = cmj.chat_id",
+    "LEFT JOIN handle h ON h.ROWID = m.handle_id",
+    "WHERE m.text IS NOT NULL AND m.text <> ''",
+    "ORDER BY m.date DESC LIMIT 2000;",
+  ].join(" ");
+  const r = await run("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", db, sql], 30000);
+  if (!r.ok) {
+    return json(res, 200, {
+      available: false, threads: [],
+      error: "Couldn't read Messages history. macOS may need Full Disk Access for Terminal/Bun (System Settings > Privacy & Security > Full Disk Access), then reopen Messages.",
+    });
+  }
+  const byChat = new Map();
+  for (const line of r.stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const [chatId, displayName, handle, msgId, text, dateRaw, fromMe] = line.split("\t");
+    if (!chatId || !text) continue;
+    // chat.db dates: ns (new) or s (old) since 2001-01-01.
+    let ts = Number(dateRaw) || 0;
+    if (ts > 1e17) ts = ts / 1e6; else if (ts > 1e14) ts = ts / 1e3; else ts = ts * 1000;
+    const date = new Date(ts + 978307200000).toISOString();
+    if (!byChat.has(chatId)) {
+      byChat.set(chatId, { id: `chat:${chatId}`, name: displayName || handle || "Conversation", handle: handle || displayName || "", messages: [] });
+    }
+    byChat.get(chatId).messages.push({ id: msgId, text, date, fromMe: fromMe === "1" });
+  }
+  const threads = [...byChat.values()]
+    .map((t) => ({ ...t, messages: t.messages.sort((a, b) => a.date.localeCompare(b.date)).slice(-100) }))
+    .sort((a, b) => (b.messages.at(-1)?.date ?? "").localeCompare(a.messages.at(-1)?.date ?? ""))
+    .slice(0, 50);
+  return json(res, 200, { available: true, threads });
+}
+async function handleMailHistory(res) {
+  const fixture = await fixtureJson("MAC_AND_CHOS_MAIL_FIXTURE");
+  if (fixture) return json(res, 200, fixture);
+  if (!IS_MAC) return json(res, 200, { available: false, messages: [], error: "Real Mail history only works in the standalone app on your Mac." });
+  // AppleScript: recent messages from Inbox/Sent/Drafts/Trash of the
+  // first account, tab-delimited with unit/record separators escaped.
+  const script = `
+set out to ""
+set sep to character id 31
+set rec to character id 30
+tell application "Mail"
+  set acct to first account
+  set boxes to {{"inbox", inbox}, {"sent", sent mailbox}, {"drafts", drafts mailbox}, {"trash", trash mailbox}}
+  repeat with pair in boxes
+    set boxName to item 1 of pair
+    set mbox to item 2 of pair
+    set msgs to messages 1 thru (min(50, count of messages of mbox)) of mbox
+    repeat with m in msgs
+      try
+        set bodyText to content of m
+        if (length of bodyText) > 4000 then set bodyText to text 1 thru 4000 of bodyText
+        set out to out & boxName & sep & (id of m as text) & sep & (sender of m) & sep & (subject of m) & sep & ((date received of m) as «class isot» as text) & sep & (read status of m as text) & sep & bodyText & rec
+      end try
+    end repeat
+  end repeat
+  return (name of acct) & rec & out
+end tell`;
+  const r = await run("/usr/bin/osascript", ["-e", script], 90000);
+  if (!r.ok) {
+    return json(res, 200, {
+      available: false, messages: [],
+      error: "Couldn't read Mail history. Check Automation permission for Terminal/Bun (System Settings > Privacy & Security > Automation), then reopen Mail.",
+    });
+  }
+  const [account, ...records] = r.stdout.split("\x1e");
+  const messages = [];
+  for (const record of records) {
+    const parts = record.replace(/^\n/, "").split("\x1f");
+    if (parts.length < 7) continue;
+    const [box, id, from, subject, date, read, ...bodyParts] = parts;
+    const body = bodyParts.join("\x1f").trim();
+    messages.push({
+      id: `mail:${box}:${id}`, box, from, to: "", cc: "", subject,
+      body, snippet: body.slice(0, 140),
+      date: Number.isNaN(Date.parse(date)) ? new Date().toISOString() : new Date(date).toISOString(),
+      unread: read !== "true", starred: false, attachments: [],
+    });
+  }
+  return json(res, 200, { available: true, account: (account ?? "").trim(), messages });
+}
+
+// ---- Spotify bridge + full-track matching (standalone only) ----
+async function spotifyBridgeState() {
+  const apps = await scanApps();
+  const found = apps.some((a) => a.name.toLowerCase() === "spotify");
+  return { available: found && (IS_MAC || Boolean(process.env.MAC_AND_CHOS_APPS_DIRS)), app: "Spotify" };
+}
+async function handleSpotifyControl(req, res) {
+  const body = await readBody(req).catch(() => null);
+  const action = ["play", "pause", "playpause", "next", "previous", "seek0"].includes(body?.action)
+    ? body.action
+    : "";
+  const uri = typeof body?.uri === "string" ? body.uri.trim() : "";
+  if (!action) return json(res, 400, { ok: false, error: "A valid Spotify action is required." });
+  if (action === "play" && uri && !/^spotify:(track|album|playlist|artist|episode|show):[A-Za-z0-9]+$/.test(uri)) {
+    return json(res, 400, { ok: false, error: "That Spotify link doesn't look right." });
+  }
+  const bridge = await spotifyBridgeState();
+  if (!bridge.available) {
+    return json(res, 501, { ok: false, error: "The Spotify app wasn't found on this Mac." });
+  }
+  if (!IS_MAC) {
+    // Test mode (fake Applications dir off-Mac): validate only.
+    return json(res, 200, { ok: true, testMode: true, action, uri, position: 0 });
+  }
+  const lines = ['tell application "Spotify"'];
+  if (action === "play" && uri) {
+    lines.push(`  play track ${asString(uri)}`);
+    // Never jump in in the middle: reset to 0:00 right after starting.
+    lines.push("  set player position to 0");
+  } else if (action === "play") {
+    lines.push("  play");
+  } else if (action === "pause") lines.push("  pause");
+  else if (action === "playpause") lines.push("  playpause");
+  else if (action === "next") lines.push("  next track", "  set player position to 0");
+  else if (action === "previous") lines.push("  previous track", "  set player position to 0");
+  else if (action === "seek0") lines.push("  set player position to 0");
+  lines.push("end tell");
+  const result = await run("/usr/bin/osascript", ["-e", lines.join("\n")], 30000);
+  if (!result.ok) {
+    return json(res, 500, {
+      ok: false,
+      error:
+        result.stderr.trim() ||
+        "Spotify refused the command. Open Spotify once and check Automation permission in System Settings > Privacy & Security > Automation.",
+    });
+  }
+  return json(res, 200, { ok: true, action, uri, position: 0 });
+}
+
+async function handleFullTrack(url, res) {
+  const title = (url.searchParams.get("title") ?? "").trim().slice(0, 300);
+  const artist = (url.searchParams.get("artist") ?? "").trim().slice(0, 300);
+  const durationMs = Math.max(0, Math.min(3600000, Number(url.searchParams.get("durationMs") ?? 0) || 0));
+  const none = { ok: false, videoId: "", videoTitle: "", durationSec: 0 };
+  if (!title) return json(res, 400, none);
+  const cleanTitle = title
+    .replace(/\s*[\[(](feat\.?|featuring|with)\s[^)\]]*[)\]]/gi, "")
+    .replace(/\s*-\s*(single|ep|remaster(ed)?(\s+\d{4})?|[^\-]*version)$/i, "")
+    .trim();
+  const cleanArtist = artist.split(",")[0]?.trim() ?? "";
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const wantTitle = norm(cleanTitle);
+  const wantArtist = norm(cleanArtist);
+  const wantSec = durationMs > 0 ? durationMs / 1000 : 0;
+  const decode = (raw) => {
+    try { return JSON.parse(`"${raw}"`); } catch { return raw; }
+  };
+  const search = async (query) => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      let html;
+      try {
+        const r = await fetch(
+          `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAQ%253D%253D`,
+          {
+            signal: controller.signal,
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+              "Accept-Language": "en-US,en;q=0.9",
+            },
+          },
+        );
+        if (!r.ok) return null;
+        html = await r.text();
+      } finally {
+        clearTimeout(timer);
+      }
+      const candidates = [];
+      const seen = new Set();
+      const re = /"videoRenderer":\{"videoId":"([\w-]{11})"/g;
+      let m;
+      while ((m = re.exec(html)) !== null && candidates.length < 12) {
+        const videoId = m[1];
+        if (!videoId || seen.has(videoId)) continue;
+        seen.add(videoId);
+        const seg = html.slice(m.index, m.index + 6000);
+        const tm = seg.match(/"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/);
+        if (!tm?.[1]) continue;
+        const videoTitle = decode(tm[1]);
+        const om = seg.match(/"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/);
+        const owner = om?.[1] ? decode(om[1]) : "";
+        const lm = seg.match(/"simpleText":"(\d+(?::\d{2}){1,2})"/);
+        const durationSec = lm?.[1]
+          ? lm[1].split(":").reduce((a, x) => a * 60 + Number(x), 0)
+          : 0;
+        const nT = norm(videoTitle);
+        const nO = norm(owner);
+        let score = 0;
+        if (wantTitle && nT.includes(wantTitle)) score += 40;
+        if (wantArtist && (nT.includes(wantArtist) || nO.includes(wantArtist))) score += 25;
+        if (nO.endsWith("topic")) score += 15;
+        if (nT.includes("official audio")) score += 12;
+        if (nT.includes("official lyric")) score += 6;
+        if (durationSec > 0 && wantSec > 0) {
+          const d = Math.abs(durationSec - wantSec);
+          if (d <= 3) score += 30;
+          else if (d <= 8) score += 20;
+          else if (d <= 15) score += 10;
+          else if (d > 60) score -= 80;
+          else if (d > 30) score -= 40;
+        }
+        if (durationSec > 0 && durationSec < 60) score -= 60;
+        for (const bad of ["snippet", "teaser", "sped up", "slowed", "8d audio", "nightcore", "karaoke", "cover", "remix", "instrumental"]) {
+          if (nT.includes(bad) && !wantTitle.includes(bad)) score -= 25;
+        }
+        if (nT.includes("live") && !wantTitle.includes("live")) score -= 20;
+        candidates.push({ videoId, videoTitle, durationSec, score });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates[0] ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const queries = [
+    `${cleanArtist} ${cleanTitle} official audio`.trim(),
+    `${cleanArtist} ${cleanTitle}`.trim(),
+    cleanTitle,
+  ].filter((q, i, all) => q && all.indexOf(q) === i);
+  const [first, second, third] = queries;
+  const results = await Promise.all([
+    first ? search(first) : null,
+    second ? search(second) : null,
+  ]);
+  const bars = [45, 55];
+  for (let i = 0; i < results.length; i++) {
+    const best = results[i];
+    if (best && best.score >= bars[i]) {
+      return json(res, 200, { ok: true, videoId: best.videoId, videoTitle: best.videoTitle, durationSec: best.durationSec });
+    }
+  }
+  if (third) {
+    const best = await search(third);
+    if (best && best.score >= 55) {
+      return json(res, 200, { ok: true, videoId: best.videoId, videoTitle: best.videoTitle, durationSec: best.durationSec });
+    }
+  }
+  return json(res, 200, none);
+}
+
+// Music catalog + preview proxy: Apple's endpoints send no CORS
+// headers, so the browser can't read them directly from localhost.
+async function handleMusicCatalog(url, res) {
+  const path = url.searchParams.get("path") ?? "";
+  if (!/^(search|lookup)\?[A-Za-z0-9=&%+._-]+$/.test(path) || path.length > 500) {
+    return json(res, 400, { ok: false, body: "" });
+  }
+  try {
+    const r = await fetch(`https://itunes.apple.com/${path}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!r.ok) return json(res, 200, { ok: false, body: "" });
+    const body = (await r.text()).slice(0, 2000000);
+    return json(res, 200, { ok: true, body });
+  } catch {
+    return json(res, 200, { ok: false, body: "" });
+  }
+}
+async function handleMusicPreview(url, res) {
+  let target;
+  try {
+    target = new URL(url.searchParams.get("url") ?? "");
+  } catch {
+    return json(res, 400, { ok: false, dataBase64: "", contentType: "" });
+  }
+  const host = target.hostname.toLowerCase();
+  const allowed =
+    host.endsWith(".mzstatic.com") ||
+    host.endsWith(".apple.com") ||
+    host === "mzstatic.com";
+  if (target.protocol !== "https:" || !allowed) {
+    return json(res, 400, { ok: false, dataBase64: "", contentType: "" });
+  }
+  try {
+    const r = await fetch(target.toString());
+    if (!r.ok) return json(res, 200, { ok: false, dataBase64: "", contentType: "" });
+    const bytes = Buffer.from(await r.arrayBuffer());
+    if (bytes.length > 8000000) return json(res, 200, { ok: false, dataBase64: "", contentType: "" });
+    return json(res, 200, {
+      ok: true,
+      dataBase64: bytes.toString("base64"),
+      contentType: r.headers.get("content-type") ?? "audio/mp4",
+    });
+  } catch {
+    return json(res, 200, { ok: false, dataBase64: "", contentType: "" });
+  }
+}
+
 async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === "/" || rel === "") rel = "/index.html";
@@ -410,6 +816,11 @@ const server = createServer(async (req, res) => {
       const apps = await scanApps();
       return json(res, 200, { source: "mac-and-chos-standalone", apps });
     }
+    if (req.method === "POST" && path === "/api/register-session") return await handleRegisterSession(req, res);
+    if (req.method === "GET" && path === "/api/spotify-library") return await handleSpotifyLibrary(req, res);
+    if (req.method === "GET" && path === "/api/app-icon") return await handleAppIcon(url, res);
+    if (req.method === "GET" && path === "/api/messages-history") return await handleMessagesHistory(res);
+    if (req.method === "GET" && path === "/api/mail-history") return await handleMailHistory(res);
     if (req.method === "GET" && path === "/api/messages-bridge") {
       return json(res, 200, { available: IS_MAC, app: "Messages" });
     }
@@ -425,6 +836,11 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/api/wifi-networks") return json(res, 200, await wifiState());
     if (req.method === "POST" && path === "/join-wifi") return await handleJoinWifi(req, res);
     if (req.method === "POST" && path === "/wifi-power") return await handleWifiPower(req, res);
+    if (req.method === "GET" && path === "/api/spotify-bridge") return json(res, 200, await spotifyBridgeState());
+    if (req.method === "POST" && path === "/api/spotify-control") return await handleSpotifyControl(req, res);
+    if (req.method === "GET" && path === "/api/full-track") return await handleFullTrack(url, res);
+    if (req.method === "GET" && path === "/api/music-catalog") return await handleMusicCatalog(url, res);
+    if (req.method === "GET" && path === "/api/music-preview") return await handleMusicPreview(url, res);
     if (req.method === "GET" || req.method === "HEAD") return await serveStatic(req, res, path);
     res.writeHead(405);
     return res.end("Method not allowed");

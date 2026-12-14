@@ -80,13 +80,18 @@ interface Stored {
   passwordHash: string | null;
   accounts?: StoredAccount[];
   sessions?: StoredSession[];
+  // Set once automatic sign-in was removed: legacy stored sessions are
+  // revoked on first load after the update, and never recreated as a
+  // resume path. Every open starts signed out at the login screen.
+  autoSignInDisabled?: boolean;
 }
 
-// The desktop's owner account. Other people are never signed in to it by
-// default: the login screen starts signed out, and anyone can create and
-// sign in to their own account with their own email. Each account gets
-// its own home folder, settings, calendar events, and password — all in
-// this browser's localStorage on your own computer.
+// The desktop's owner account. Nobody is ever signed in to it by
+// default: every open starts signed out at the login screen, on any
+// device, and its password is required. Anyone can create and sign in
+// to their own account with their own email. Each account gets its own
+// home folder, settings, calendar events, and password — all in this
+// browser's localStorage on your own computer.
 const OWNER_EMAIL = "brianleviinalaska@gmail.com";
 const OWNER_NAME = "Brianleviinalaska";
 
@@ -188,6 +193,7 @@ function seed(): Stored {
       },
     ],
     sessions: [],
+    autoSignInDisabled: true,
   };
 }
 
@@ -204,6 +210,19 @@ function load(): Stored {
           sessions: parsed.sessions ?? [],
         };
         ensureOwner(state);
+        if (!state.autoSignInDisabled) {
+          // Automatic sign-in was removed: revoke every legacy stored
+          // session and purge any client-kept token, so reopening can
+          // never resume an account. Identity preselection remains.
+          state.sessions = [];
+          state.autoSignInDisabled = true;
+          try {
+            localStorage.removeItem("mac-and-chos.session.v1");
+          } catch {
+            /* storage unavailable */
+          }
+          save(state);
+        }
         return state;
       }
     }
@@ -334,8 +353,9 @@ async function sha256Hex(text: string): Promise<string> {
   );
   return bytesToHex(new Uint8Array(digest));
 }
-// A remembered sign-in lasts 90 days and renews while the account is
-// active, matching the Muse space.
+// A session token lives only in the open page's memory and is never
+// stored by the client or re-issued from a remembered identity, so
+// reopening always starts signed out at the login screen.
 const SESSION_DAYS = 90;
 const SESSION_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
 async function issueSession(s: Stored, email: string): Promise<string> {
@@ -347,6 +367,15 @@ async function issueSession(s: Stored, email: string): Promise<string> {
     expiresAt: Date.now() + SESSION_MS,
   });
   save(s);
+  // Tell the local standalone server who signed in (hash stored there)
+  // so owner-only data (Brian's bundled Spotify library) is gated.
+  try {
+    await fetch("./api/register-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, email }),
+    });
+  } catch { /* server bridges unavailable; desktop still works */ }
   return token;
 }
 async function sessionAccount(
@@ -363,7 +392,7 @@ async function sessionAccount(
     save(s);
     return null;
   }
-  // Renew remembered sessions while the account stays active.
+  // Renew the open page's session while the account stays active.
   if (session.expiresAt < now + SESSION_MS - 24 * 60 * 60 * 1000) {
     session.expiresAt = now + SESSION_MS;
     save(s);
@@ -495,6 +524,250 @@ function prepareHtml(html: string, finalUrl: string): { html: string; title: str
   return { html: out, title };
 }
 
+// ---- Standalone Spotify (OAuth tokens kept only on this Mac) ----
+// Brian connects Spotify once in the app (see spotify.tsx); tokens
+// live in localStorage keyed to his account and are only ever used
+// for the owner account. Nothing personal is bundled in this copy.
+interface SpotifyTokens {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  clientId: string;
+}
+const spotifyTokensKey = (email: string) =>
+  `mac-and-chos.spotify.tokens:${email.toLowerCase()}`;
+function loadSpotifyTokens(email: string): SpotifyTokens | null {
+  try {
+    const raw = window.localStorage.getItem(spotifyTokensKey(email));
+    return raw ? (JSON.parse(raw) as SpotifyTokens) : null;
+  } catch {
+    return null;
+  }
+}
+async function spotifyAccessToken(email: string): Promise<string | null> {
+  const tokens = loadSpotifyTokens(email);
+  if (!tokens) return null;
+  if (tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
+  if (!tokens.refreshToken || !tokens.clientId) return null;
+  try {
+    const res = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tokens.refreshToken,
+        client_id: tokens.clientId,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+    };
+    const next: SpotifyTokens = {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? tokens.refreshToken,
+      expiresAt: Date.now() + data.expires_in * 1000,
+      clientId: tokens.clientId,
+    };
+    window.localStorage.setItem(spotifyTokensKey(email), JSON.stringify(next));
+    return next.accessToken;
+  } catch {
+    return null;
+  }
+}
+type SpotifyLibraryItem = {
+  category: "playlist" | "album" | "artist" | "show" | "audiobook" | "liked";
+  uri: string;
+  title: string;
+  subtitle: string;
+  explicit: boolean;
+  pinned: boolean;
+  durationMs: number;
+  artUrl: string;
+};
+async function fetchSpotifyLibrary(email: string): Promise<{
+  items: SpotifyLibraryItem[];
+  status: { running: boolean; asOf: string; error: string };
+}> {
+  const empty = (error: string) => ({
+    items: [] as SpotifyLibraryItem[],
+    status: { running: false, asOf: "", error },
+  });
+  const token = await spotifyAccessToken(email);
+  if (!token) {
+    return empty(
+      "Connect Spotify above to load your real library on this Mac.",
+    );
+  }
+  const get = async (path: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const res = await fetch(`https://api.spotify.com/v1${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+  const pageAll = async (
+    firstPath: string,
+    cap: number,
+  ): Promise<Array<Record<string, unknown>>> => {
+    const rows: Array<Record<string, unknown>> = [];
+    let next: string | null = firstPath;
+    while (next && rows.length < cap) {
+      const data: Record<string, unknown> | null = next.startsWith("http")
+        ? await (async () => {
+            try {
+              const res = await fetch(next!, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              return res.ok
+                ? ((await res.json()) as Record<string, unknown>)
+                : null;
+            } catch {
+              return null;
+            }
+          })()
+        : await get(next);
+      if (!data) break;
+      const items = Array.isArray(data.items) ? data.items : [];
+      for (const item of items) {
+        if (item && typeof item === "object")
+          rows.push(item as Record<string, unknown>);
+      }
+      next = typeof data.next === "string" ? data.next : null;
+    }
+    return rows.slice(0, cap);
+  };
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const art = (v: unknown) => {
+    const images = Array.isArray(v) ? v : [];
+    const first = images[0] as Record<string, unknown> | undefined;
+    return str(first?.url);
+  };
+  const artistNames = (v: unknown) =>
+    (Array.isArray(v) ? v : [])
+      .map((a) => str((a as Record<string, unknown>)?.name))
+      .filter(Boolean)
+      .join(", ");
+  try {
+    const [playlists, albums, artistsData, shows, audiobooks, liked] =
+      await Promise.all([
+        pageAll("/me/playlists?limit=50", 200),
+        pageAll("/me/albums?limit=50", 200),
+        get("/me/following?type=artist&limit=50"),
+        pageAll("/me/shows?limit=50", 100),
+        pageAll("/me/audiobooks?limit=50", 100),
+        pageAll("/me/tracks?limit=50", 500),
+      ]);
+    const items: SpotifyLibraryItem[] = [];
+    for (const pl of playlists) {
+      if (!str(pl.uri) || !str(pl.name)) continue;
+      const owner = pl.owner as Record<string, unknown> | undefined;
+      items.push({
+        category: "playlist",
+        uri: str(pl.uri),
+        title: str(pl.name),
+        subtitle: str(owner?.display_name),
+        explicit: false,
+        pinned: false,
+        durationMs: 0,
+        artUrl: art(pl.images),
+      });
+    }
+    for (const row of albums) {
+      const album = row.album as Record<string, unknown> | undefined;
+      if (!album || !str(album.uri)) continue;
+      items.push({
+        category: "album",
+        uri: str(album.uri),
+        title: str(album.name),
+        subtitle: artistNames(album.artists),
+        explicit: false,
+        pinned: false,
+        durationMs: 0,
+        artUrl: art(album.images),
+      });
+    }
+    const artistRows = (
+      (artistsData?.artists as Record<string, unknown> | undefined)?.items as
+        | unknown[]
+        | undefined
+    ) ?? [];
+    for (const row of artistRows) {
+      const artist = row as Record<string, unknown>;
+      if (!str(artist.uri)) continue;
+      items.push({
+        category: "artist",
+        uri: str(artist.uri),
+        title: str(artist.name),
+        subtitle: "",
+        explicit: false,
+        pinned: false,
+        durationMs: 0,
+        artUrl: art(artist.images),
+      });
+    }
+    for (const row of shows) {
+      const show = row.show as Record<string, unknown> | undefined;
+      if (!show || !str(show.uri)) continue;
+      items.push({
+        category: "show",
+        uri: str(show.uri),
+        title: str(show.name),
+        subtitle: str(show.publisher),
+        explicit: Boolean(show.explicit),
+        pinned: false,
+        durationMs: 0,
+        artUrl: art(show.images),
+      });
+    }
+    for (const book of audiobooks) {
+      if (!str(book.uri)) continue;
+      items.push({
+        category: "audiobook",
+        uri: str(book.uri),
+        title: str(book.name),
+        subtitle: artistNames(book.authors),
+        explicit: Boolean(book.explicit),
+        pinned: false,
+        durationMs: 0,
+        artUrl: art(book.images),
+      });
+    }
+    for (const row of liked) {
+      const track = row.track as Record<string, unknown> | undefined;
+      if (!track || !str(track.uri)) continue;
+      const album = track.album as Record<string, unknown> | undefined;
+      items.push({
+        category: "liked",
+        uri: str(track.uri),
+        title: str(track.name),
+        subtitle: artistNames(track.artists),
+        explicit: Boolean(track.explicit),
+        pinned: false,
+        durationMs: Number(track.duration_ms ?? 0) || 0,
+        artUrl: art(album?.images),
+      });
+    }
+    if (items.length === 0) {
+      return empty(
+        "Spotify connected, but no library came back. Tap Refresh to try again.",
+      );
+    }
+    return {
+      items,
+      status: { running: false, asOf: new Date().toISOString(), error: "" },
+    };
+  } catch {
+    return empty("Couldn't load your Spotify library just now. Tap Refresh.");
+  }
+}
+
 export const api = {
   async getState(args: { token: string }): Promise<DesktopState> {
     const s = load();
@@ -596,8 +869,10 @@ export const api = {
     return ok;
   },
   async setSetting(args: { key: string; value: string; token: string }) {
+    const account = await requireAccount(load(), args.token);
+    // Reload after the async auth check: concurrent setting saves
+    // must not clobber each other in whole-state localStorage.
     const s = load();
-    const account = await requireAccount(s, args.token);
     s.settings[scopedKey(account.email, args.key)] = args.value;
     save(s);
     return ok;
@@ -885,18 +1160,35 @@ export const api = {
     ) {
       return { ok: false, error: "Incorrect password. Try again.", account: null, token: "" };
     }
+    // The owner account is never passwordless: if no password is set
+    // yet, the password typed at login becomes it, and an empty
+    // password gets no session at all.
+    if (account.isOwner && !account.passwordHash) {
+      if (!args.password) {
+        return {
+          ok: false,
+          error:
+            "Set a password for Brianleviinalaska to continue — this account is never entered without one.",
+          account: null,
+          token: "",
+        };
+      }
+      const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+      account.passwordHash = `${salt}:${await hashPassword(args.password, salt)}`;
+      save(s);
+    }
     const token = await issueSession(s, account.email);
     return { ok: true, error: "", account: accountOut(account), token };
   },
-  // Standalone remembered sign-in: browser storage persists on Brian's
-  // own Mac, so resume from the session the client kept (validated
-  // against the stored sessions) and preselect the remembered account.
-  // Logging out revokes the session, so it stops resuming.
+  // Remembered identity only — never a sign-in. Automatic sign-in was
+  // removed: this returns which account to preselect in the login
+  // picker and no session token, so every open (fresh device included)
+  // starts signed out and the password is required.
   async resumeSession(_args: Record<string, never>) {
-    const s = load();
+    load();
     let remembered: { id: string; email: string; name: string } | null = null;
-    let token = "";
     try {
+      localStorage.removeItem("mac-and-chos.session.v1");
       const raw = localStorage.getItem("mac-and-chos.remembered-account.v1");
       if (raw) {
         const parsed = JSON.parse(raw) as { id?: unknown; email?: unknown; name?: unknown };
@@ -908,31 +1200,25 @@ export const api = {
           };
         }
       }
-      const rawSession = localStorage.getItem("mac-and-chos.session.v1");
-      if (rawSession) {
-        const parsed = JSON.parse(rawSession) as { token?: unknown };
-        if (typeof parsed.token === "string") token = parsed.token;
-      }
     } catch {
       /* storage unavailable */
     }
-    const account = token ? await sessionAccount(s, token) : null;
-    if (account) {
-      remembered = { id: nameOf(account.home), email: account.email, name: account.name };
-      return { account: accountOut(account), token, remembered };
-    }
     return { account: null, token: "", remembered };
   },
-  // Standalone: the remembered sign-in is the client-kept session
-  // (browser storage persists here); turning it off clears that copy
-  // so reopening lands on the login screen with the account preselected.
-  async setRememberedSignIn(args: { token: string; remember: boolean }) {
-    if (!args.remember) {
-      try { localStorage.removeItem("mac-and-chos.session.v1"); } catch { /* ignore */ }
-    }
+  // Legacy action kept for older clients: automatic sign-in does not
+  // exist, so the flag is ignored and any client-kept token is purged.
+  async setRememberedSignIn(_args: { token: string; remember: boolean }) {
+    try { localStorage.removeItem("mac-and-chos.session.v1"); } catch { /* ignore */ }
     return ok;
   },
   async signOut(args: { token: string }) {
+    try {
+      await fetch("./api/register-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: args.token, action: "unregister" }),
+      });
+    } catch { /* ignore */ }
     const s = load();
     if (args.token) {
       const tokenHash = await sha256Hex(args.token);
@@ -1024,7 +1310,20 @@ export const api = {
     };
   },
   async musicCatalog(args: { path: string }) {
-    // Standalone: Apple's iTunes catalog API is fetched directly.
+    // Standalone: through the local server (Apple sends no CORS
+    // headers, so a direct browser fetch from localhost is blocked).
+    try {
+      const res = await fetch(
+        `./api/music-catalog?path=${encodeURIComponent(args.path)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { ok: boolean; body: string };
+        if (data.ok) return data;
+      }
+    } catch {
+      /* fall through to direct fetch */
+    }
     try {
       const res = await fetch(`https://itunes.apple.com/${args.path}`, {
         headers: { Accept: "application/json" },
@@ -1037,6 +1336,22 @@ export const api = {
     }
   },
   async musicPreview(args: { url: string }) {
+    try {
+      const res = await fetch(
+        `./api/music-preview?url=${encodeURIComponent(args.url)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok: boolean;
+          dataBase64: string;
+          contentType: string;
+        };
+        if (data.ok) return data;
+      }
+    } catch {
+      /* fall through to direct fetch */
+    }
     let target: URL;
     try {
       target = new URL(args.url);
@@ -1145,6 +1460,44 @@ export const api = {
     });
     save(s);
     return { path };
+  },
+  async searchPlaces(args: { query: string; nearLat?: number | null; nearLng?: number | null }) {
+    const nearLat = args.nearLat ?? 64.84527;
+    const nearLng = args.nearLng ?? -147.72213;
+    const fetchPlaces = async (q: string, bounded: boolean) => {
+      const params = new URLSearchParams({
+        format: "jsonv2", limit: "10", addressdetails: "1", q,
+        viewbox: `${nearLng - 0.9},${nearLat + 0.45},${nearLng + 0.9},${nearLat - 0.45}`,
+        bounded: bounded ? "1" : "0",
+      });
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+          headers: { Accept: "application/json", "Accept-Language": "en-US,en;q=0.9" },
+        });
+        if (!res.ok) return null;
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        return Array.isArray(rows) ? rows : null;
+      } catch { return null; }
+    };
+    let rows = await fetchPlaces(args.query, true);
+    if (!rows?.length) rows = await fetchPlaces(`${args.query} Fairbanks Alaska`, true);
+    if (!rows?.length) rows = await fetchPlaces(args.query, false);
+    if (!rows) return { ok: false, error: "Place search couldn't reach OpenStreetMap.", places: [] };
+    const places = rows.map((r) => {
+      const addr = (r.address ?? {}) as Record<string, unknown>;
+      const name = String(r.name ?? String(r.display_name ?? "").split(",")[0] ?? "Place");
+      const road = [addr.house_number, addr.road].filter(Boolean).join(" ");
+      const city = String(addr.city ?? addr.town ?? addr.village ?? "");
+      return {
+        id: String(r.place_id ?? `${r.lat},${r.lon}`),
+        name,
+        address: [road, city].filter(Boolean).join(", ") || String(r.display_name ?? ""),
+        category: String(r.type ?? r.class ?? ""),
+        lat: Number(r.lat) || nearLat,
+        lng: Number(r.lon) || nearLng,
+      };
+    }).filter((pl) => pl.name);
+    return { ok: true, error: "", places };
   },
   async getWeather(args: { query: string }): Promise<{
     ok: boolean; location: string; summary: string; temperature: number | null;
@@ -1275,39 +1628,28 @@ export const api = {
     return ok;
   },
 
-  async getSpotifyLibrary(_args: { token: string }) {
-    // Standalone has no access to Brian's connected Spotify account, and
-    // his library data is deliberately not bundled. Search/previews and
-    // the "On this Mac-and-chOS" library still work; the real synced library only
-    // appears in the Muse space.
-    return {
-      items: [] as Array<{
-        category: "playlist" | "album" | "artist" | "show" | "audiobook" | "liked";
-        uri: string;
-        title: string;
-        subtitle: string;
-        explicit: boolean;
-        pinned: boolean;
-        durationMs: number;
-        artUrl: string;
-      }>,
-      status: {
-        running: false,
-        asOf: "",
-        error:
-          "Real Spotify library sync only works in the Muse space — this standalone copy has no Spotify account access.",
-      },
-    };
+  async getSpotifyLibrary(args: { token: string }) {
+    // Owner-only: Brian's Spotify tokens (kept on this Mac after he
+    // connects once) load his real library. Other accounts get
+    // nothing of his.
+    const s = load();
+    const account = await sessionAccount(s, args.token ?? "");
+    if (!account?.isOwner) {
+      return {
+        items: [] as SpotifyLibraryItem[],
+        status: { running: false, asOf: "", error: "" },
+      };
+    }
+    return fetchSpotifyLibrary(account.email);
   },
-  async refreshSpotifyLibrary(_args: { token: string }) {
-    return {
-      status: {
-        running: false,
-        asOf: "",
-        error:
-          "Real Spotify library sync only works in the Muse space — this standalone copy has no Spotify account access.",
-      },
-    };
+  async refreshSpotifyLibrary(args: { token: string }) {
+    const s = load();
+    const account = await sessionAccount(s, args.token ?? "");
+    if (!account?.isOwner) {
+      return { status: { running: false, asOf: "", error: "" } };
+    }
+    const result = await fetchSpotifyLibrary(account.email);
+    return { status: result.status };
   },
 
   // Real Gmail sync/send only works in the Muse space (connected
@@ -1324,13 +1666,14 @@ export const api = {
     return {
       isOwner,
       gmail: { connected: false, email: "", syncedAt: "" },
-      spotify: { linked: false, playlists: 0, liked: 0 },
+      spotify: { linked: Boolean(account && loadSpotifyTokens(account.email)), playlists: 0, liked: 0 },
     };
   },
   async getGmailMail(_args: { token: string }) {
     return {
       connected: false,
       email: "",
+      error: "",
       messages: [] as Array<{
         id: string; box: "inbox" | "drafts" | "sent" | "trash";
         to: string; from: string; cc: string; subject: string;
@@ -1351,11 +1694,29 @@ export const api = {
   }) {
     return { ok: false, error: "Gmail sending only works in the Muse space — standalone sends through the Mail app on this Mac." };
   },
-  async findFullTrack(args: { title: string; artist: string; durationMs: number; prefetch?: boolean }) {
-    // Standalone: same official-audio match as the Muse space, fetched
-    // directly by your browser. If YouTube blocks the cross-origin read,
-    // this returns no match and the player falls back to the preview clip.
+  async findFullTrack(args: { title: string; artist: string; durationMs: number; prefetch?: boolean; retry?: boolean }) {
+    // Standalone: same official-audio match as the Muse space. The
+    // local server does the search (no browser cross-origin block),
+    // so songs play in full from 0:00 instead of dropping to a
+    // mid-song preview clip. Direct browser fetch is the fallback.
     const none = { ok: false, videoId: "", videoTitle: "", durationSec: 0 };
+    try {
+      const params = new URLSearchParams({
+        title: args.title,
+        artist: args.artist,
+        durationMs: String(args.durationMs || 0),
+      });
+      const res = await fetch(`./api/full-track?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as typeof none;
+        if (data.ok && data.videoId) return data;
+        if (!args.retry) return none;
+      }
+    } catch {
+      /* fall through to the direct fetch below */
+    }
     try {
       const cleanTitle = args.title.replace(/\s*[\[(](feat\.?|featuring|with)\s[^\])]*[\])]/gi, "").trim();
       const cleanArtist = args.artist.split(",")[0]?.trim() ?? "";

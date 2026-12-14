@@ -521,7 +521,7 @@ function PaneBody({
               />
             </Row>
             <Row label="Automatically hide and show the Dock">
-              <Toggle label="Automatically hide the Dock" checked={on("dockAutohide", "off")} onChange={setOn("dockAutohide")} />
+              <Toggle label="Automatically hide the Dock" checked={on("dockAutohide", "on")} onChange={setOn("dockAutohide")} />
             </Row>
           </Group>
         </>
@@ -1630,26 +1630,10 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
 
       <Group title="This Device">
         <Row
-          label="Keep me signed in on this device"
-          sub={
-            os.rememberOnDevice
-              ? `Mac-and-chOS remembers ${os.accountEmail} here and reopens on your desktop. Log out to end it.`
-              : "Off — the next visit starts at the login screen, with your account preselected."
-          }
+          label="Automatic sign-in"
+          sub="Off — Mac-and-chOS always starts signed out at the login screen, on this device and on a device that has never opened it. Your password is required before your desktop, Mail, or Spotify opens; nobody is signed in as you by default."
         >
-          <Toggle
-            label="Keep me signed in on this device"
-            checked={os.rememberOnDevice}
-            onChange={(on) => {
-              os.setRememberOnDevice(on);
-              os.notify(
-                "Users & Groups",
-                on
-                  ? "This device will remember your account and keep you signed in."
-                  : "This device won't keep you signed in. Your account stays preselected at login.",
-              );
-            }}
-          />
+          <span className="font-medium text-[var(--win-dim)]">Off</span>
         </Row>
       </Group>
 
@@ -1668,9 +1652,10 @@ function UsersPane({ os }: { os: AppProps["os"] }) {
         <div className="p-4">
           <p className="mb-3 leading-relaxed text-[var(--win-dim)]">
             Each person signs in with their own email and gets their own
-            files and settings. Signing out leaves this Mac at the login
-            screen with nobody signed in — your account stays remembered
-            and preselected on this device.
+            files and settings. Signing out — and every fresh open —
+            leaves this Mac at the login screen with nobody signed in.
+            Your account may be preselected there, but its password is
+            still required.
           </p>
           <button
             type="button"

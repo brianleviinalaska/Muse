@@ -2,7 +2,7 @@
 // Live data comes through server actions (weather/finance verticals, web
 // search, Apple's public catalog) — nothing here is simulated.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 Bookmark,
 Cloud,
@@ -29,6 +29,13 @@ TrendingUp,
 Wind,
 } from "lucide-react";
 import { MapViewer } from "./shims";
+// Fairbanks map art: the per-app ZIP includes the real image. This
+// GitHub copy is text-only, so it uses a muted stand-in.
+const fairbanksMap =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700"><rect width="900" height="700" fill="#dfe8d8"/><path d="M0 480 Q300 400 520 470 T900 430" fill="none" stroke="#7fa3b8" stroke-width="46"/><path d="M120 700 L420 120 L900 260" fill="none" stroke="#c9b18c" stroke-width="18"/><circle cx="450" cy="350" r="16" fill="#b5654a"/><text x="450" y="320" font-family="sans-serif" font-size="34" text-anchor="middle" fill="#334155">Fairbanks</text></svg>`,
+  );
 import { AppIcon, INSTALLED_APPS, MirroredIcon, type AppId, type AppProps } from "./os";
 import {
 EmptyState,
@@ -155,10 +162,12 @@ interface SavedPlace {
   id: string;
   name: string;
   address: string;
+  category?: string;
   lat?: number;
   lng?: number;
 }
 
+const FAIRBANKS = { lat: 64.84527, lng: -147.72213 };
 const FAIRBANKS_PLACES: SavedPlace[] = [
   { id: "fbx", name: "Fairbanks", address: "Fairbanks, AK", lat: 64.84527, lng: -147.72213 },
   { id: "ghp", name: "Golden Heart Plaza", address: "1st Ave, Fairbanks, AK 99701", lat: 64.84397, lng: -147.71863 },
@@ -166,43 +175,219 @@ const FAIRBANKS_PLACES: SavedPlace[] = [
   { id: "cf", name: "Creamer's Field", address: "1300 College Rd, Fairbanks, AK 99701", lat: 64.8618, lng: -147.74097 },
 ];
 
+const milesBetween = (
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number },
+) => {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 3958.8 * 2 * Math.asin(Math.sqrt(h));
+};
+
 export function MapsApp({ os }: AppProps) {
   const [store, setStore] = useStored<{ places: SavedPlace[] }>(os, "app.maps.v1", {
     places: [],
   });
-  const [selectedId, setSelectedId] = useState<string>("fbx");
+  const [selected, setSelected] = useState<SavedPlace>(FAIRBANKS_PLACES[0]!);
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<Array<{ title: string; url: string; snippet: string }>>([]);
+  const [results, setResults] = useState<SavedPlace[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [searched, setSearched] = useState(false);
   const [mapFailed, setMapFailed] = useState(false);
   const [addName, setAddName] = useState("");
   const [addAddress, setAddAddress] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [currentLoc, setCurrentLoc] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locError, setLocError] = useState("");
+  // Camera is state, memoized into the map props below: passing a fresh
+  // center/pins object on every render redraws the map and throws away
+  // the user's pan/zoom, which made the map feel broken.
+  const [camera, setCamera] = useState<{ lat: number; lng: number; zoom: number }>({
+    ...FAIRBANKS,
+    zoom: 12,
+  });
 
-  const allPlaces = [...FAIRBANKS_PLACES, ...store.places];
-  const selected = allPlaces.find((p) => p.id === selectedId) ?? allPlaces[0]!;
-  const pins = allPlaces
-    .filter((p) => p.lat !== undefined && p.lng !== undefined)
-    .map((p) => ({ label: p.name, lat: p.lat!, lng: p.lng! }));
-  const selectedPin = pins.findIndex((p) => p.label === selected.name);
+  const favorites = [...FAIRBANKS_PLACES, ...store.places];
+  const isSaved = store.places.some((p) => p.id === selected.id);
+  const isBuiltin = FAIRBANKS_PLACES.some((p) => p.id === selected.id);
+
+  const pinPlaces = useMemo(() => {
+    const byId = new Map<string, SavedPlace>();
+    for (const p of [...favorites, ...results]) {
+      if (p.lat !== undefined && p.lng !== undefined) byId.set(p.id, p);
+    }
+    if (
+      selected.lat !== undefined &&
+      selected.lng !== undefined &&
+      !byId.has(selected.id)
+    ) {
+      byId.set(selected.id, selected);
+    }
+    const list = [...byId.values()];
+    if (currentLoc) {
+      list.push({
+        id: "__me",
+        name: "Your location",
+        address: "",
+        lat: currentLoc.lat,
+        lng: currentLoc.lng,
+      });
+    }
+    return list;
+    // favorites/results identity changes only when their data does
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.places, results, selected, currentLoc]);
+  const pins = useMemo(
+    () => pinPlaces.map((p) => ({ label: p.name, lat: p.lat!, lng: p.lng! })),
+    [pinPlaces],
+  );
+  const center = useMemo(
+    () => ({ lat: camera.lat, lng: camera.lng }),
+    [camera.lat, camera.lng],
+  );
+  const selectedPin = pinPlaces.findIndex((p) => p.id === selected.id);
+
+  const focusPlace = (p: SavedPlace, zoom = 14) => {
+    setSelected(p);
+    if (p.lat !== undefined && p.lng !== undefined) {
+      setCamera({ lat: p.lat, lng: p.lng, zoom });
+    }
+  };
 
   const search = async () => {
     const q = query.trim();
-    if (!q) return;
+    if (!q || searching) return;
     setSearching(true);
+    setSearchError("");
     try {
-      const res = await api.webSearch({ query: `${q} Fairbanks Alaska` });
-      setResults(res.results.slice(0, 8));
+      const near = currentLoc ?? FAIRBANKS;
+      const res = await api.searchPlaces({
+        query: q,
+        nearLat: near.lat,
+        nearLng: near.lng,
+      });
+      setSearched(true);
+      if (!res.ok) {
+        setResults([]);
+        setSearchError(res.error || "Place search failed. Try again.");
+        return;
+      }
+      const places: SavedPlace[] = res.places.map((p) => ({
+        id: p.id,
+        name: p.name,
+        address: p.address,
+        category: p.category,
+        lat: p.lat,
+        lng: p.lng,
+      }));
+      setResults(places);
+      if (places[0]) focusPlace(places[0]);
     } catch {
+      setSearched(true);
       setResults([]);
+      setSearchError("Place search failed. Check Wi-Fi and try again.");
     } finally {
       setSearching(false);
     }
   };
 
-  const directionsUrl = (p: SavedPlace) =>
-    `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-      p.lat !== undefined ? `${p.lat},${p.lng}` : `${p.name} ${p.address}`,
-    )}`;
+  const locate = () => {
+    if (!("geolocation" in navigator)) {
+      setLocError("This browser doesn't share location.");
+      return;
+    }
+    setLocating(true);
+    setLocError("");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setCurrentLoc(here);
+        setCamera({ ...here, zoom: 14 });
+        setSelected({
+          id: "__me",
+          name: "Your location",
+          address: `${here.lat.toFixed(5)}, ${here.lng.toFixed(5)}`,
+          lat: here.lat,
+          lng: here.lng,
+        });
+      },
+      () => {
+        setLocating(false);
+        setLocError(
+          "Location wasn't shared — allow location for this site to see where you are. The map stays on Fairbanks.",
+        );
+      },
+      { timeout: 12000, maximumAge: 60000 },
+    );
+  };
+
+  const savePlace = (p: SavedPlace) => {
+    if (store.places.some((s) => s.id === p.id)) return;
+    setStore((s) => ({ places: [...s.places, p] }));
+    os.notify("Maps", `Saved ${p.name} to Favorites.`);
+  };
+
+  const addPlace = async () => {
+    const name = addName.trim();
+    if (!name || adding) return;
+    setAdding(true);
+    const address = addAddress.trim();
+    let place: SavedPlace = {
+      id: uid(),
+      name,
+      address: address || "Fairbanks, AK",
+    };
+    // Resolve coordinates so the favorite actually pins on the map.
+    try {
+      const res = await api.searchPlaces({
+        query: address ? `${name} ${address}` : name,
+        nearLat: FAIRBANKS.lat,
+        nearLng: FAIRBANKS.lng,
+      });
+      const hit = res.places[0];
+      if (res.ok && hit) {
+        place = {
+          ...place,
+          address: address || hit.address,
+          category: hit.category,
+          lat: hit.lat,
+          lng: hit.lng,
+        };
+      }
+    } catch {
+      /* saved without a pin; directions still work by name */
+    }
+    setStore((s) => ({ places: [...s.places, place] }));
+    focusPlace(place);
+    setAddName("");
+    setAddAddress("");
+    setAdding(false);
+  };
+
+  const directionsUrl = (p: SavedPlace) => {
+    const dest =
+      p.lat !== undefined && p.lng !== undefined
+        ? `${p.lat},${p.lng}`
+        : `${p.name} ${p.address}`;
+    const origin = currentLoc
+      ? `&origin=${currentLoc.lat},${currentLoc.lng}`
+      : "";
+    return `https://www.google.com/maps/dir/?api=1${origin}&destination=${encodeURIComponent(dest)}`;
+  };
+  const distance =
+    selected.lat !== undefined && selected.lng !== undefined
+      ? milesBetween(currentLoc ?? FAIRBANKS, {
+          lat: selected.lat,
+          lng: selected.lng,
+        })
+      : null;
 
   return (
     <div className="flex h-full text-[13px] text-[var(--win-text)]">
@@ -218,55 +403,72 @@ export function MapsApp({ os }: AppProps) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {searching && (
             <p className="flex items-center gap-2 px-2 py-3 text-[var(--win-dim)]">
-              <LoaderCircle size={15} className="animate-spin" /> Searching…
+              <LoaderCircle size={15} className="animate-spin" /> Searching places…
+            </p>
+          )}
+          {searchError && (
+            <p role="alert" className="px-2 py-3 font-medium text-[#ff453a]">
+              {searchError}
+            </p>
+          )}
+          {searched && !searching && results.length === 0 && !searchError && (
+            <p className="px-2 py-3 leading-relaxed text-[var(--win-dim)]">
+              No places found for “{query.trim()}”. Try a business name or
+              address near Fairbanks.
             </p>
           )}
           {results.length > 0 && (
             <>
-              <SidebarLabel>Results</SidebarLabel>
-              {results.map((r) => (
-                <div key={r.url} className="rounded-[9px] px-2.5 py-2 hover:bg-black/5 dark:hover:bg-white/5">
-                  <p className="font-medium leading-snug">{r.title}</p>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-[var(--win-dim)]">
-                    {r.snippet}
-                  </p>
-                  <div className="mt-1.5 flex gap-2">
-                    <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(r.title)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mac-btn px-2.5 py-[3px] text-[12px] font-medium"
-                    >
-                      Open in maps
-                    </a>
-                    <button
-                      type="button"
-                      className="mac-btn px-2.5 py-[3px] text-[12px] font-medium"
-                      onClick={() => {
-                        const place: SavedPlace = { id: uid(), name: r.title.slice(0, 60), address: "Fairbanks, AK" };
-                        setStore((s) => ({ places: [...s.places, place] }));
-                        setSelectedId(place.id);
-                      }}
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
+              <div className="flex items-center justify-between pr-1">
+                <SidebarLabel>Results</SidebarLabel>
+                <button
+                  type="button"
+                  className="text-[11.5px] font-medium text-[var(--accent)] hover:underline"
+                  onClick={() => {
+                    setResults([]);
+                    setSearched(false);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+              {results.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => focusPlace(p)}
+                  aria-pressed={selected.id === p.id}
+                  className={`mb-0.5 w-full rounded-[9px] px-2.5 py-2 text-left ${
+                    selected.id === p.id
+                      ? "bg-[var(--accent)] text-white"
+                      : "hover:bg-black/5 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <span className="flex items-start gap-1.5">
+                    <MapPin size={14} strokeWidth={2} className="mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">{p.name}</span>
+                      <span className="block truncate text-[12px] opacity-70">
+                        {p.address || p.category || "Fairbanks, AK"}
+                      </span>
+                    </span>
+                  </span>
+                </button>
               ))}
             </>
           )}
           <SidebarLabel>Favorites</SidebarLabel>
-          {allPlaces.map((p) => (
+          {favorites.map((p) => (
             <SidebarRow
               key={p.id}
               active={selected.id === p.id}
-              onClick={() => setSelectedId(p.id)}
+              onClick={() => focusPlace(p, p.id === "fbx" ? 12 : 14)}
               icon={<MapPin size={16} strokeWidth={1.9} />}
               label={p.name}
             />
           ))}
           <SidebarLabel>Add a place</SidebarLabel>
-          <div className="flex flex-col gap-1.5 px-1">
+          <div className="flex flex-col gap-1.5 px-1 pb-2">
             <input
               aria-label="Place name"
               value={addName}
@@ -283,21 +485,11 @@ export function MapsApp({ os }: AppProps) {
             />
             <button
               type="button"
-              disabled={!addName.trim()}
+              disabled={!addName.trim() || adding}
               className="mac-btn px-3 py-[4px] font-medium disabled:opacity-40"
-              onClick={() => {
-                const place: SavedPlace = {
-                  id: uid(),
-                  name: addName.trim(),
-                  address: addAddress.trim() || "Fairbanks, AK",
-                };
-                setStore((s) => ({ places: [...s.places, place] }));
-                setSelectedId(place.id);
-                setAddName("");
-                setAddAddress("");
-              }}
+              onClick={() => void addPlace()}
             >
-              Add to Favorites
+              {adding ? "Finding it…" : "Add to Favorites"}
             </button>
           </div>
         </div>
@@ -305,46 +497,133 @@ export function MapsApp({ os }: AppProps) {
 
       <div className="relative min-w-0 flex-1">
         {mapFailed ? (
-          <EmptyState
-            icon={<MapPin size={52} strokeWidth={1.2} />}
-            title="Map unavailable here"
-            body="The interactive map couldn't start in this browser. Your places are still listed on the left, with directions links."
-          />
+          <div className="flex h-full flex-col">
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              <img
+                src={fairbanksMap}
+                alt="Map of Fairbanks, Alaska with pins for Fairbanks, Golden Heart Plaza, Pioneer Park, and Creamer's Field"
+                width={900}
+                height={640}
+                className="h-full w-full object-cover"
+              />
+              <p className="mac-menu absolute left-3 top-3 z-10 max-w-[86%] !rounded-[12px] px-3 py-2 text-[12px] leading-snug">
+                The interactive map couldn't start in this browser, so
+                here's Fairbanks with your favorite places pinned. Search,
+                favorites, and directions still work.
+              </p>
+            </div>
+            <p className="px-3 py-1.5 text-[11px] text-[var(--win-dim)]">
+              <a
+                href="https://www.facebook.com/maps/attribution_terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:underline"
+              >
+                © OpenStreetMap contributors, Map Data Legal Notices
+              </a>
+            </p>
+          </div>
         ) : (
           <MapViewer
             places={pins}
-            center={
-              selected.lat !== undefined
-                ? { lat: selected.lat, lng: selected.lng! }
-                : { lat: 64.84527, lng: -147.72213 }
-            }
-            zoom={12}
+            center={center}
+            zoom={camera.zoom}
             baseStyle={os.dark ? "dark" : "light"}
             selectedIndex={selectedPin >= 0 ? selectedPin : null}
             onSelectPlace={(i) => {
               if (i === null) return;
-              const pin = pins[i];
-              const place = allPlaces.find((p) => p.name === pin?.label);
-              if (place) setSelectedId(place.id);
+              const place = pinPlaces[i];
+              if (place) setSelected(place);
             }}
             onUnavailable={() => setMapFailed(true)}
             className="h-full w-full"
             style={{ height: "100%" }}
           />
         )}
-        <div className="mac-menu absolute bottom-3 left-3 z-10 w-[min(320px,86%)] !rounded-[16px] p-3.5">
+        <div className="absolute right-3 top-3 z-10 flex flex-col gap-1.5">
+          <button
+            type="button"
+            aria-label="Zoom in"
+            disabled={mapFailed}
+            className="mac-menu flex h-9 w-9 items-center justify-center text-[17px] font-semibold disabled:opacity-40"
+            onClick={() =>
+              setCamera((c) => ({ ...c, zoom: Math.min(18, c.zoom + 1) }))
+            }
+          >
+            +
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            disabled={mapFailed}
+            className="mac-menu flex h-9 w-9 items-center justify-center text-[17px] font-semibold disabled:opacity-40"
+            onClick={() =>
+              setCamera((c) => ({ ...c, zoom: Math.max(3, c.zoom - 1) }))
+            }
+          >
+            −
+          </button>
+          <button
+            type="button"
+            aria-label="Show my location"
+            className="mac-menu flex h-9 w-9 items-center justify-center disabled:opacity-40"
+            disabled={locating}
+            onClick={locate}
+          >
+            {locating ? (
+              <LoaderCircle size={16} className="animate-spin" />
+            ) : (
+              <Navigation size={16} strokeWidth={2} />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Back to Fairbanks"
+            className="mac-menu flex h-9 w-9 items-center justify-center"
+            onClick={() => {
+              setCamera({ ...FAIRBANKS, zoom: 12 });
+              setSelected(FAIRBANKS_PLACES[0]!);
+            }}
+          >
+            <Compass size={16} strokeWidth={2} />
+          </button>
+        </div>
+        {locError && (
+          <p
+            role="alert"
+            className="mac-menu absolute left-3 top-3 z-10 max-w-[70%] !rounded-[12px] px-3 py-2 text-[12px] font-medium leading-snug text-[#ff453a]"
+          >
+            {locError}
+          </p>
+        )}
+        <div className={`mac-menu absolute left-3 z-10 w-[min(330px,86%)] !rounded-[16px] p-3.5 ${mapFailed ? "bottom-10" : "bottom-3"}`}>
           <p className="text-[15px] font-bold leading-tight">{selected.name}</p>
-          <p className="mt-0.5 text-[12.5px] text-[var(--win-dim)]">{selected.address}</p>
-          <div className="mt-2.5 flex gap-2">
+          <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--win-dim)]">
+            {selected.address}
+            {selected.category ? ` · ${selected.category}` : ""}
+            {distance !== null && selected.id !== "__me"
+              ? ` · ${distance < 0.1 ? "right here" : `${distance.toFixed(distance < 10 ? 1 : 0)} mi from ${currentLoc ? "you" : "downtown Fairbanks"}`}`
+              : ""}
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
             <a
               href={directionsUrl(selected)}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="mac-btn mac-btn-primary flex items-center gap-1.5 px-3.5 py-[5px] font-semibold"
             >
               <Navigation size={13} /> Directions
             </a>
-            {store.places.some((p) => p.id === selected.id) && (
+            {!isSaved && !isBuiltin && selected.id !== "__me" && (
+              <button
+                type="button"
+                className="mac-btn flex items-center gap-1.5 px-3 py-[5px] font-medium"
+                onClick={() => savePlace(selected)}
+              >
+                <Star size={13} /> Save
+              </button>
+            )}
+            {isSaved && (
               <button
                 type="button"
                 className="mac-btn px-3 py-[5px] font-medium text-[#ff453a]"
@@ -352,12 +631,24 @@ export function MapsApp({ os }: AppProps) {
                   setStore((s) => ({
                     places: s.places.filter((p) => p.id !== selected.id),
                   }));
-                  setSelectedId("fbx");
+                  setSelected(FAIRBANKS_PLACES[0]!);
                 }}
               >
                 Remove
               </button>
             )}
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                selected.lat !== undefined
+                  ? `${selected.name} ${selected.address}`
+                  : `${selected.name} ${selected.address}`,
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mac-btn flex items-center gap-1 px-3 py-[5px] font-medium"
+            >
+              Open in maps <ExternalLink size={12} />
+            </a>
           </div>
         </div>
       </div>

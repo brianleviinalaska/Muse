@@ -1,12 +1,12 @@
 // Shared OS layer: types, app registry, wallpapers, helpers, and app icons.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 // Golden Gate wallpaper: the per-app ZIP includes the real photo. This
 // GitHub copy is text-only, so it uses a muted gradient stand-in.
 const goldenGateArt =
   "data:image/svg+xml," +
   encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d8b84"/><stop offset="0.55" stop-color="#c9b18c"/><stop offset="1" stop-color="#44584c"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><rect y="640" width="1600" height="360" fill="#3f545c"/><path d="M0 620 Q400 520 800 600 T1600 580" fill="none" stroke="#b5654a" stroke-width="26"/><rect x="380" y="360" width="34" height="330" fill="#b5654a"/><rect x="1180" y="360" width="34" height="330" fill="#b5654a"/><rect x="340" y="430" width="114" height="20" fill="#b5654a"/><rect x="1140" y="430" width="114" height="20" fill="#b5654a"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d8b84"/><stop offset="0.55" stop-color="#c9b18c"/><stop offset="1" stop-color="#44584c"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><rect y="640" width="1600" height="360" fill="#3f545c"/><path d="M0 620 Q400 520 800 600 T1600 580" fill="none" stroke="#b5654a" stroke-width="26"/><rect x="380" y="360" width="34" height="330" fill="#b5654a"/><rect x="1180" y="360" width="34" height="330" fill="#b5654a"/></svg>`,
   );
 import { CalendarDays, Clock3, NotebookPen } from "lucide-react";
 
@@ -135,7 +135,8 @@ export const INSTALLED_APPS: AppMeta[] = APPS.filter(
 // standalone version runs on his Mac (its local server serves the app
 // list), in one step via the downloadable sync script + import file,
 // or added by name manually. Mirrored apps appear in Launchpad, Finder
-// Applications, Spotlight, the Dock, and App Store "On This Mac";
+// Applications, Spotlight, and App Store "On This Mac" — never in the
+// Dock, which is built-in apps plus Trash only (Brian's rule);
 // opening one explains it is mirrored (native Mac apps cannot run in
 // a browser), and standalone mode can launch the real app.
 
@@ -146,6 +147,9 @@ export interface MirroredApp {
   symbol: string;
   source: "manual" | "import" | "local";
   path?: string;
+  /** Real app icon URL served by the standalone server (its extracted
+   *  .icns as PNG), when the scan provided one. */
+  icon?: string;
 }
 
 export const MIRRORED_COLORS = [
@@ -160,7 +164,7 @@ const mirroredId = (name: string) =>
 export function makeMirroredApp(
   name: string,
   source: MirroredApp["source"],
-  opts?: { color?: string; symbol?: string; path?: string },
+  opts?: { color?: string; symbol?: string; path?: string; icon?: string },
 ): MirroredApp {
   const clean = name.replace(/\.app$/i, "").trim().slice(0, 80);
   let hash = 0;
@@ -172,6 +176,7 @@ export function makeMirroredApp(
     symbol: opts?.symbol ?? "",
     source,
     path: opts?.path,
+    icon: opts?.icon,
   };
 }
 
@@ -187,7 +192,7 @@ export function parseMirroredApps(raw: string | undefined): MirroredApp[] {
 }
 
 /** Parse a sync-script import file (JSON) or a plain list of app names. */
-export function parseAppsImport(text: string): Array<{ name: string; path?: string }> {
+export function parseAppsImport(text: string): Array<{ name: string; path?: string; icon?: string }> {
   const trimmed = text.trim();
   if (!trimmed) return [];
   try {
@@ -195,15 +200,21 @@ export function parseAppsImport(text: string): Array<{ name: string; path?: stri
     const rows = Array.isArray(data)
       ? data
       : ((data as { apps?: unknown[] }).apps ?? []);
-    const out: Array<{ name: string; path?: string }> = [];
+    const out: Array<{ name: string; path?: string; icon?: string }> = [];
     for (const row of rows) {
       if (typeof row === "string" && row.trim()) out.push({ name: row.trim() });
       else if (row && typeof row === "object") {
-        const r = row as { name?: unknown; path?: unknown };
+        const r = row as { name?: unknown; path?: unknown; icon?: unknown; iconUrl?: unknown };
         if (typeof r.name === "string" && r.name.trim())
           out.push({
             name: r.name.trim(),
             path: typeof r.path === "string" ? r.path : undefined,
+            icon:
+              typeof r.icon === "string" && r.icon
+                ? r.icon
+                : typeof r.iconUrl === "string" && r.iconUrl
+                  ? r.iconUrl
+                  : undefined,
           });
       }
     }
@@ -268,6 +279,36 @@ export function MirroredIcon({
   app: MirroredApp;
   size?: number;
 }) {
+  const [failed, setFailed] = useState(false);
+  // Real logo first: the icon URL from the standalone scan, or derived
+  // from the app path via the standalone server's icon endpoint
+  // (./api/app-icon?path=… — it extracts the .app's real .icns to PNG
+  // and only serves apps on its validated scanned list). Derived only
+  // on a localhost top-level page, never in the hosted space.
+  const derived =
+    !app.icon &&
+    app.path &&
+    typeof window !== "undefined" &&
+    window.self === window.top &&
+    ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)
+      ? `./api/app-icon?path=${encodeURIComponent(app.path)}`
+      : undefined;
+  const iconSrc = app.icon ?? derived;
+  if (iconSrc && !failed) {
+    return (
+      <img
+        aria-hidden
+        alt=""
+        src={iconSrc}
+        width={size}
+        height={size}
+        draggable={false}
+        onError={() => setFailed(true)}
+        className="shrink-0 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   const label = app.symbol || (app.name.trim()[0] ?? "?").toUpperCase();
   return (
     <span
@@ -326,10 +367,12 @@ export interface WinState {
   payloadPane?: string;
 }
 
-// The desktop owner's account. Nobody is signed in to it by default on
-// a new device: each person creates and signs in to their own account
-// with their own email (a local Mac-and-chOS account — not an Apple ID
-// or Google sign-in), and that device then remembers their account.
+// The desktop owner's account. Nobody is ever signed in to it by
+// default — every open, on any device including one that has never
+// opened Mac-and-chOS, starts signed out at the login screen and the
+// account's password is required. Each person can create and sign in
+// to their own account with their own email (a local Mac-and-chOS
+// account — not an Apple ID or Google sign-in).
 export const OWNER_NAME = "Brianleviinalaska";
 export const OWNER_EMAIL = "brianleviinalaska@gmail.com";
 
@@ -360,10 +403,6 @@ export interface OS {
   hasPassword: boolean;
   lockScreen: () => void;
   signOut: () => void;
-  // Whether this device remembers the sign-in between visits, and the
-  // toggle for it (Users & Groups).
-  rememberOnDevice: boolean;
-  setRememberOnDevice: (remember: boolean) => void;
   // Opens the Siri no-video call with Raven.
   openCall: () => void;
   openApp: (app: AppId, opts?: { path?: string; pane?: string; title?: string }) => void;
@@ -388,6 +427,9 @@ export interface OS {
   // Mail bridge and real FaceTime launching; false in the Muse space.
   standalone: boolean;
   mailBridge: boolean;
+  // Standalone only: local server can control the real Spotify app
+  // on this Mac (AppleScript). False in the Muse space.
+  spotifyBridge: boolean;
   sendMail: (
     to: string,
     subject: string,
@@ -403,6 +445,11 @@ export interface OS {
   addEvent: (title: string, date: string, time: string) => void;
   deleteEvent: (id: number) => void;
   uploadImage: (file: File) => void;
+  // Re-reads the desktop state (files/settings/events) from the server.
+  // Apps that save through an action directly (Voice Memos, Photo Booth,
+  // QuickTime, Preview uploads) must call this or the new file never
+  // appears in os.files and the save looks lost.
+  refreshFiles: () => Promise<void>;
   notify: (title: string, body: string) => void;
   processes?: Array<{ app: AppId; name: string; windows: number }>;
   quitApp?: (app: AppId) => void;

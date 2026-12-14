@@ -17,7 +17,6 @@ FileUp,
 HardDrive,
 History,
 LoaderCircle,
-MapPin,
 Mic,
 MicOff,
 Monitor,
@@ -35,6 +34,13 @@ ZoomOut,
 } from "lucide-react";
 import { PdfViewer } from "./shims";
 import { MapViewer } from "./shims";
+// Fairbanks map art: the per-app ZIP includes the real image. This
+// GitHub copy is text-only, so it uses a muted stand-in.
+const fairbanksMap =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700"><rect width="900" height="700" fill="#dfe8d8"/><path d="M0 480 Q300 400 520 470 T900 430" fill="none" stroke="#7fa3b8" stroke-width="46"/><path d="M120 700 L420 120 L900 260" fill="none" stroke="#c9b18c" stroke-width="18"/><circle cx="450" cy="350" r="16" fill="#b5654a"/><text x="450" y="320" font-family="sans-serif" font-size="34" text-anchor="middle" fill="#334155">Fairbanks</text></svg>`,
+  );
 import { fileToBase64 } from "./shims";
 import {
 AppIcon,
@@ -65,11 +71,22 @@ async function uploadBlob(
   blob: Blob,
   name: string,
   folder: string,
-  token: string,
+  os: AppProps["os"],
 ): Promise<string> {
   const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
   const { dataBase64, mimeType } = await fileToBase64(file);
-  const res = await api.uploadMedia({ name, folder, dataBase64, mimeType, token });
+  const res = await api.uploadMedia({
+    name,
+    folder,
+    dataBase64,
+    mimeType,
+    token: os.sessionToken,
+  });
+  // The desktop renders os.files from its state query, which does not
+  // refetch on its own after a direct action call. Without this the
+  // recording/photo is saved on the server but never shows up in the
+  // app — it looks exactly like it didn't save.
+  await os.refreshFiles();
   return res.path;
 }
 
@@ -363,7 +380,7 @@ export function PhotoBoothApp({ os }: AppProps) {
       );
       if (!blob) return;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      await uploadBlob(blob, `Photo Booth ${stamp}.jpg`, `${os.home}/Pictures`, os.sessionToken);
+      await uploadBlob(blob, `Photo Booth ${stamp}.jpg`, `${os.home}/Pictures`, os);
       os.notify("Photo Booth", "Photo saved to Pictures.");
     } catch {
       os.notify("Photo Booth", "Couldn't save that photo.");
@@ -530,7 +547,7 @@ export function PreviewApp({ os, win }: AppProps) {
         blob,
         `${file.name.replace(/\.[^.]+$/, "")} annotated.jpg`,
         `${os.home}/Pictures`,
-      os.sessionToken,
+        os,
       );
       os.notify("Preview", `Saved ${nameOf(saved)} to Pictures.`);
       setAnnotating(false);
@@ -588,7 +605,7 @@ export function PreviewApp({ os, win }: AppProps) {
                 picked.type.startsWith("image/")
                   ? `${os.home}/Pictures`
                   : `${os.home}/Documents`,
-              os.sessionToken,
+                os,
               );
               setPath(saved);
             } catch {
@@ -773,14 +790,17 @@ export function QuickTimeApp({ os, win }: AppProps) {
         const blob = new Blob(chunksRef.current, {
           type: recorder.mimeType || "video/webm",
         });
-        if (blob.size === 0) return;
+        if (blob.size === 0) {
+          os.notify("QuickTime Player", "Recording was empty — nothing saved.");
+          return;
+        }
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
         try {
           const saved = await uploadBlob(
             blob,
             `${source === "screen" ? "Screen Recording" : "Movie Recording"} ${stamp}.webm`,
             `${os.home}/Movies`,
-          os.sessionToken,
+            os,
           );
           setPath(saved);
           os.notify("QuickTime Player", `Saved ${nameOf(saved)} to Movies.`);
@@ -790,7 +810,7 @@ export function QuickTimeApp({ os, win }: AppProps) {
       };
       recorderRef.current = recorder;
       setRecordSecs(0);
-      recorder.start();
+      recorder.start(250);
       setRecording(true);
     } catch {
       os.notify(
@@ -825,7 +845,7 @@ export function QuickTimeApp({ os, win }: AppProps) {
             const picked = e.target.files?.[0];
             if (!picked) return;
             try {
-              const saved = await uploadBlob(picked, picked.name, `${os.home}/Movies`, os.sessionToken);
+              const saved = await uploadBlob(picked, picked.name, `${os.home}/Movies`, os);
               setPath(saved);
             } catch {
               os.notify("QuickTime Player", "Couldn't open that file.");
@@ -917,11 +937,15 @@ export function QuickTimeApp({ os, win }: AppProps) {
 // ---------- Voice Memos ----------
 
 export function VoiceMemosApp({ os }: AppProps) {
+  // Every saved memo file lists here, even if its playback URL is
+  // momentarily unavailable — hiding it would look like it never saved.
   const memos = childrenOf(os.files, `${os.home}/Music/Voice Memos`).filter(
-    (f) => f.imageUrl,
+    (f) => f.kind !== "dir",
   );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [secs, setSecs] = useState(0);
   const [level, setLevel] = useState(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -951,25 +975,53 @@ export function VoiceMemosApp({ os }: AppProps) {
         if (analyserRef.current) cancelAnimationFrame(analyserRef.current);
         setLevel(0);
         setRecording(false);
-        const blob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || "audio/webm",
-        });
-        if (blob.size === 0) return;
+        const mime = recorder.mimeType || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: mime });
+        chunksRef.current = [];
+        if (blob.size === 0) {
+          setSaveError(
+            "That recording came out empty, so there was nothing to save. Try again and speak for a few seconds.",
+          );
+          os.notify("Voice Memos", "Recording was empty — nothing saved.");
+          return;
+        }
+        // Name the file for the format the browser actually recorded
+        // (Safari records MP4/AAC, Chrome WebM/Opus) so it plays back.
+        const ext = mime.includes("mp4")
+          ? "m4a"
+          : mime.includes("ogg")
+            ? "ogg"
+            : mime.includes("mpeg")
+              ? "mp3"
+              : mime.includes("wav")
+                ? "wav"
+                : "webm";
         const stamp = new Date().toLocaleString("en-US", {
           month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
         });
+        setSaving(true);
+        setSaveError("");
         try {
           const saved = await uploadBlob(
             blob,
-            `New Recording ${stamp}.webm`,
+            `New Recording ${stamp}.${ext}`,
             `${os.home}/Music/Voice Memos`,
-          os.sessionToken,
+            os,
           );
           setSelectedPath(saved);
           os.notify("Voice Memos", "Recording saved.");
-        } catch {
+        } catch (e) {
+          const reason =
+            e instanceof Error && e.message ? ` (${e.message})` : "";
+          setSaveError(`Couldn't save that recording${reason}.`);
           os.notify("Voice Memos", "Couldn't save that recording.");
+        } finally {
+          setSaving(false);
         }
+      };
+      recorder.onerror = () => {
+        setSaveError("The recorder hit an error and stopped.");
+        setRecording(false);
       };
       // Live level meter from the real microphone signal.
       try {
@@ -991,9 +1043,14 @@ export function VoiceMemosApp({ os }: AppProps) {
       }
       recorderRef.current = recorder;
       setSecs(0);
-      recorder.start();
+      setSaveError("");
+      // Flush chunks as we go so stopping never loses the tail.
+      recorder.start(250);
       setRecording(true);
     } catch {
+      setSaveError(
+        "Microphone isn't available here — permission was denied. You can import an audio file instead.",
+      );
       os.notify(
         "Voice Memos",
         "Microphone isn't available here — permission was denied. You can import an audio file instead.",
@@ -1019,17 +1076,28 @@ export function VoiceMemosApp({ os }: AppProps) {
             className="hidden"
             onChange={async (e) => {
               const picked = e.target.files?.[0];
+              e.target.value = "";
               if (!picked) return;
+              setSaving(true);
+              setSaveError("");
               try {
                 const saved = await uploadBlob(
                   picked,
                   picked.name,
                   `${os.home}/Music/Voice Memos`,
-                os.sessionToken,
+                  os,
                 );
                 setSelectedPath(saved);
-              } catch {
+                os.notify("Voice Memos", `Imported ${picked.name}.`);
+              } catch (err) {
+                const reason =
+                  err instanceof Error && err.message
+                    ? ` (${err.message})`
+                    : "";
+                setSaveError(`Couldn't import that file${reason}.`);
                 os.notify("Voice Memos", "Couldn't import that file.");
+              } finally {
+                setSaving(false);
               }
             }}
           />
@@ -1140,11 +1208,25 @@ export function VoiceMemosApp({ os }: AppProps) {
             <button
               type="button"
               aria-label="Start recording"
+              disabled={saving}
               onClick={() => void start()}
-              className="flex h-[72px] w-[72px] items-center justify-center rounded-full border-4 border-[#ff3b30]/40 bg-white shadow-lg transition hover:scale-105 dark:bg-[#2c2c2e]"
+              className="flex h-[72px] w-[72px] items-center justify-center rounded-full border-4 border-[#ff3b30]/40 bg-white shadow-lg transition hover:scale-105 disabled:opacity-45 dark:bg-[#2c2c2e]"
             >
               <span className="h-9 w-9 rounded-full bg-[#ff3b30]" aria-hidden />
             </button>
+            {saving && (
+              <p role="status" className="text-[var(--win-dim)]">
+                Saving recording…
+              </p>
+            )}
+            {saveError && (
+              <p
+                role="alert"
+                className="max-w-sm text-center font-medium text-[#ff453a]"
+              >
+                {saveError}
+              </p>
+            )}
           </>
         )}
       </div>
@@ -2623,11 +2705,31 @@ export function FindMyApp({ os }: AppProps) {
 
       <div className="relative min-w-0 flex-1">
         {mapFailed ? (
-          <EmptyState
-            icon={<MapPin size={52} strokeWidth={1.2} />}
-            title="Map unavailable here"
-            body={`${selected.name} · ${selected.place}`}
-          />
+          <div className="flex h-full flex-col">
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              <img
+                src={fairbanksMap}
+                alt="Map of Fairbanks, Alaska"
+                width={900}
+                height={640}
+                className="h-full w-full object-cover"
+              />
+              <p className="mac-menu absolute left-3 top-3 z-10 max-w-[86%] !rounded-[12px] px-3 py-2 text-[12px] leading-snug">
+                The interactive map couldn't start in this browser.
+                {` ${selected.name} · ${selected.place}`}
+              </p>
+            </div>
+            <p className="px-3 py-1.5 text-[11px] text-[var(--win-dim)]">
+              <a
+                href="https://www.facebook.com/maps/attribution_terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:underline"
+              >
+                © OpenStreetMap contributors, Map Data Legal Notices
+              </a>
+            </p>
+          </div>
         ) : (
           <MapViewer
             places={[
@@ -2650,7 +2752,7 @@ export function FindMyApp({ os }: AppProps) {
             style={{ height: "100%" }}
           />
         )}
-        <div className="mac-menu absolute bottom-3 left-3 z-10 w-[min(330px,88%)] !rounded-[16px] p-3.5">
+        <div className={`mac-menu absolute left-3 z-10 w-[min(330px,88%)] !rounded-[16px] p-3.5 ${mapFailed ? "bottom-10" : "bottom-3"}`}>
           <div className="flex items-center gap-2.5">
             <Avatar name={selected.name} size={40} />
             <div className="min-w-0">

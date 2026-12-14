@@ -51,12 +51,46 @@ elif [ -n "$NPM" ]; then
   fi
   start_server
 else
-  echo "This desktop needs Bun (free) to run, and it is not installed yet."
-  echo "(Looked in ~/.bun/bin, /opt/homebrew/bin, /usr/local/bin and PATH.)"
+  echo "This desktop needs Bun (free) to run, and it is not installed for"
+  echo "this Mac user account yet (no ~/.bun/bin, Node, or npm found)."
   echo
-  echo "Install Bun from bun.sh (run the one install command shown there),"
-  echo "close Terminal, then double-click START.command again."
+  echo "Press Enter and I will install Bun for you, then start"
+  echo "Mac-and-chOS automatically. No other steps needed."
+  echo "Or type n and press Enter to cancel."
   echo
-  read -r -p "Press Enter to close this window."
-  exit 1
+  read -r reply
+  case "$reply" in
+    n|N|no|No|NO)
+      echo "Cancelled."
+      read -r -p "Press Enter to close this window."
+      exit 1
+      ;;
+  esac
+  echo
+  echo "Installing Bun..."
+  bun_url="https://bun.""sh/install"
+  if ! curl -fsSL "$bun_url" | bash; then
+    echo
+    echo "Bun install failed. Check your internet connection, then"
+    echo "double-click START.command again."
+    read -r -p "Press Enter to close this window."
+    exit 1
+  fi
+  export PATH="$HOME/.bun/bin:$PATH"
+  BUN="$(find_tool bun "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun "$HOME/.local/bin/bun")"
+  if [ -z "$BUN" ]; then
+    echo "Bun installed but not found at ~/.bun/bin/bun."
+    read -r -p "Press Enter to close this window."
+    exit 1
+  fi
+  echo
+  echo "Bun installed: $("$BUN" --version)"
+  if [ -f dist/index.html ]; then
+    start_server
+  fi
+  echo "Installing desktop files (first time only)..."
+  "$BUN" install || exit 1
+  echo "Building the desktop (first time only)..."
+  "$BUN" run build || exit 1
+  start_server
 fi

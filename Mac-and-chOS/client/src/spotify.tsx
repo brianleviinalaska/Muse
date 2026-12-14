@@ -517,6 +517,8 @@ function SpotifyEmbed({
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const freshRef = useRef(true);
+  const freshStartedAtRef = useRef(0);
+  const freshCorrectionsRef = useRef(0);
   const [loaded, setLoaded] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -530,6 +532,8 @@ function SpotifyEmbed({
 
   useEffect(() => {
     freshRef.current = true;
+    freshStartedAtRef.current = 0;
+    freshCorrectionsRef.current = 0;
     setLoaded(false);
     setPosition(0);
     setDuration(0);
@@ -542,6 +546,10 @@ function SpotifyEmbed({
       if (data.type === "ready") {
         setLoaded(true);
         sendCommand("load_complete_ack");
+        // Reset any Spotify resume position while still paused, so
+        // pressing play starts at 0:00 instead of jumping in mid-song
+        // and being corrected after the fact.
+        if (freshRef.current) sendCommand("seek", 0);
         return;
       }
       if (
@@ -551,16 +559,30 @@ function SpotifyEmbed({
         const pos = data.payload.position / 1000;
         const dur = data.payload.duration / 1000;
         if (dur > 0) setDuration(dur);
-        // A fresh selection that actually starts playing mid-song goes
-        // back to the beginning once. Paused/loaded updates at 0:00
-        // don't consume this — the resume position only shows on play.
-        if (freshRef.current && !data.payload.isPaused && dur > 0) {
-          freshRef.current = false;
-          if (pos > 2) {
+        // Fresh selection: never jump in mid-song. The resume
+        // position was reset on ready (above, while paused); this
+        // guard stays armed through the first seconds of playback —
+        // a stale first update near 0 doesn't consume it — and any
+        // position ahead of the time actually played goes back to
+        // 0:00. The slider shows 0 until the start is confirmed.
+        if (freshRef.current && dur > 0) {
+          if (data.payload.isPaused) {
+            setPosition(0);
+            return;
+          }
+          const now = performance.now();
+          if (!freshStartedAtRef.current) freshStartedAtRef.current = now;
+          const elapsed = (now - freshStartedAtRef.current) / 1000;
+          if (pos > elapsed + 2.5 && freshCorrectionsRef.current < 3) {
+            freshCorrectionsRef.current += 1;
+            freshStartedAtRef.current = now;
             sendCommand("seek", 0);
             setPosition(0);
             return;
           }
+          if (pos <= elapsed + 2.5) freshRef.current = false;
+          else setPosition(0);
+          if (freshRef.current) return;
         }
         setPosition(pos);
       }
@@ -625,6 +647,117 @@ function SpotifyEmbed({
   );
 }
 
+// ---- Standalone Spotify sign-in (OAuth PKCE) ----
+// The standalone copy has no Muse connector, so Brian signs in to
+// Spotify once from inside the app. Tokens are kept only in this
+// browser on this Mac, keyed to Brian's Mac-and-chOS account, and
+// are never bundled or shared with other accounts. In the Muse
+// space this never runs (the library syncs through Muse instead).
+const SPOTIFY_CLIENT_ID_KEY = "mac-and-chos.spotify.client-id";
+const SPOTIFY_PENDING_KEY = "mac-and-chos.spotify.oauth-pending";
+const spotifyTokensKey = (email: string) =>
+  `mac-and-chos.spotify.tokens:${email.toLowerCase()}`;
+
+function spotifyRedirectUri(): string {
+  return `${window.location.origin}/`;
+}
+
+function base64Url(bytes: Uint8Array): string {
+  let raw = "";
+  for (const b of bytes) raw += String.fromCharCode(b);
+  return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function hasSpotifyTokens(email: string): boolean {
+  try {
+    return Boolean(window.localStorage.getItem(spotifyTokensKey(email)));
+  } catch {
+    return false;
+  }
+}
+
+export async function startSpotifyConnect(
+  clientId: string,
+  email: string,
+): Promise<void> {
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  const challenge = base64Url(new Uint8Array(digest));
+  const state = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const redirectUri = spotifyRedirectUri();
+  window.localStorage.setItem(SPOTIFY_CLIENT_ID_KEY, clientId.trim());
+  window.localStorage.setItem(
+    SPOTIFY_PENDING_KEY,
+    JSON.stringify({ verifier, state, email, clientId: clientId.trim(), redirectUri }),
+  );
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId.trim(),
+    scope:
+      "playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-read-private",
+    redirect_uri: redirectUri,
+    state,
+    code_challenge_method: "S256",
+    code_challenge: challenge,
+  });
+  window.location.href = `https://accounts.spotify.com/authorize?${params.toString()}`;
+}
+
+export async function handleSpotifyOAuthCallback(): Promise<void> {
+  try {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get("code");
+    const state = url.searchParams.get("state");
+    if (!code || !state) return;
+    const raw = window.localStorage.getItem(SPOTIFY_PENDING_KEY);
+    if (!raw) return;
+    const pending = JSON.parse(raw) as {
+      verifier: string;
+      state: string;
+      email: string;
+      clientId: string;
+      redirectUri: string;
+    };
+    if (pending.state !== state) return;
+    window.localStorage.removeItem(SPOTIFY_PENDING_KEY);
+    const res = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: pending.redirectUri,
+        client_id: pending.clientId,
+        code_verifier: pending.verifier,
+      }),
+    });
+    url.searchParams.delete("code");
+    url.searchParams.delete("state");
+    window.history.replaceState(null, "", url.toString());
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+    };
+    window.localStorage.setItem(
+      spotifyTokensKey(pending.email),
+      JSON.stringify({
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token ?? "",
+        expiresAt: Date.now() + data.expires_in * 1000,
+        clientId: pending.clientId,
+      }),
+    );
+    window.localStorage.setItem("mac-and-chos.spotify.just-connected", "1");
+  } catch {
+    /* sign-in can be retried from the Connect panel */
+  }
+}
+
 export function SpotifyApp({ os }: AppProps) {
   const [view, setView] = useState<View>({ kind: "home" });
   const [query, setQuery] = useState("");
@@ -655,6 +788,13 @@ export function SpotifyApp({ os }: AppProps) {
     tracks: Track[] | null;
   } | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [spotifyClientId, setSpotifyClientId] = useState(() => {
+    try {
+      return window.localStorage.getItem(SPOTIFY_CLIENT_ID_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   // Player state
   const [queue, setQueue] = useState<Track[]>([]);
@@ -675,6 +815,11 @@ export function SpotifyApp({ os }: AppProps) {
   const [ytMount, setYtMount] = useState<{ videoId: string; nonce: number; warm?: boolean } | null>(null);
   const ytRef = useRef<HTMLIFrameElement | null>(null);
   const ytFreshRef = useRef(false);
+  const ytFreshStartedAtRef = useRef(0);
+  const ytFreshCorrectionsRef = useRef(0);
+  const ytFreshMutedRef = useRef(false);
+  const ytExpectedDurationRef = useRef(0);
+  const [previewPending, setPreviewPending] = useState(false);
   const ytEndedRef = useRef(false);
   const ytReadyRef = useRef(false);
   const ytHeardRef = useRef(false);
@@ -732,6 +877,10 @@ export function SpotifyApp({ os }: AppProps) {
 
   const current: Track | null = queue[queueIndex] ?? null;
   const volume = Number(os.settings["volume"] ?? 70);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
 
   // Persisted library
   const liked = useMemo(
@@ -772,11 +921,61 @@ export function SpotifyApp({ os }: AppProps) {
     refetchOnWindowFocus: false,
     refetchInterval: (q) => (q.state.data?.status.running ? 5000 : false),
   });
+  // Standalone out-of-the-box library: Brian's personal ZIP carries a
+  // synced copy of his real library (personal/spotify-library.json,
+  // included only in the ZIP sent to him, never in GitHub). The local
+  // server serves it at ./api/spotify-library only to Brian's signed-in
+  // account, so Spotify opens on his playlists/Liked Songs with no
+  // developer app or Client ID step. Playback uses the same
+  // full-song-from-0:00 player (and the real Spotify app bridge).
+  const bundledQuery = useQuery({
+    queryKey: ["spotify-bundled-library", os.accountEmail],
+    queryFn: async (): Promise<{
+      available: boolean;
+      asOf?: string;
+      items: RealItem[];
+    }> => {
+      try {
+        const res = await fetch("./api/spotify-library", {
+          headers: {
+            Accept: "application/json",
+            "x-mac-and-chos-token": os.sessionToken,
+          },
+        });
+        if (!res.ok) return { available: false, items: [] };
+        const data = (await res.json()) as {
+          available?: boolean;
+          asOf?: string;
+          items?: RealItem[];
+        };
+        return {
+          available: data.available === true && Array.isArray(data.items),
+          asOf: data.asOf,
+          items: Array.isArray(data.items) ? data.items : [],
+        };
+      } catch {
+        return { available: false, items: [] };
+      }
+    },
+    enabled: os.standalone && isOwner,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+  const bundledItems = bundledQuery.data?.items ?? [];
+  const usingBundled =
+    os.standalone &&
+    (libraryQueryResult.data?.items.length ?? 0) === 0 &&
+    bundledItems.length > 0;
   const realItems: RealItem[] = useMemo(
-    () => libraryQueryResult.data?.items ?? [],
-    [libraryQueryResult.data],
+    () =>
+      (libraryQueryResult.data?.items.length ?? 0) > 0
+        ? libraryQueryResult.data!.items
+        : bundledItems,
+    [libraryQueryResult.data, bundledItems],
   );
   const syncStatus = libraryQueryResult.data?.status;
+  const usingBundledRef = useRef(usingBundled);
+  usingBundledRef.current = usingBundled;
   const realPlaylists = useMemo(() => realItems.filter((i) => i.category === "playlist"), [realItems]);
   const realAlbums = useMemo(() => realItems.filter((i) => i.category === "album"), [realItems]);
   const realArtists = useMemo(() => realItems.filter((i) => i.category === "artist"), [realItems]);
@@ -787,6 +986,10 @@ export function SpotifyApp({ os }: AppProps) {
   const syncRunning = Boolean(syncStatus?.running) || syncing;
 
   const refreshLibrary = useCallback(async () => {
+    if (os.standalone && usingBundledRef.current) {
+      await bundledQuery.refetch();
+      return;
+    }
     setSyncing(true);
     try {
       await api.refreshSpotifyLibrary({ token: os.sessionToken });
@@ -804,12 +1007,13 @@ export function SpotifyApp({ os }: AppProps) {
   const autoSyncRef = useRef(false);
   useEffect(() => {
     if (!isOwner || !libraryLoaded || autoSyncRef.current || syncStatus?.running) return;
+    if (os.standalone && (usingBundled || bundledQuery.isLoading)) return;
     const asOf = syncStatus?.asOf ? Date.parse(syncStatus.asOf) : 0;
     if (realItems.length === 0 || Date.now() - asOf > 24 * 60 * 60 * 1000) {
       autoSyncRef.current = true;
       void refreshLibrary();
     }
-  }, [isOwner, libraryLoaded, realItems.length, syncStatus, refreshLibrary]);
+  }, [isOwner, libraryLoaded, realItems.length, syncStatus, refreshLibrary, os.standalone, usingBundled, bundledQuery.isLoading]);
 
   const collectionCacheRef = useRef(new Map<string, Track[]>());
   useEffect(() => {
@@ -1117,12 +1321,15 @@ export function SpotifyApp({ os }: AppProps) {
   // urgent=true is a tap on Play: full search, right now, ahead of any
   // prefetch work. Prefetches go through the batch queue below.
   const resolveFullTrack = useCallback(
-    async (track: Track, urgent = false): Promise<string | null> => {
+    async (track: Track, urgent = false, force = false): Promise<string | null> => {
       const cache = fullTrackCacheRef.current!;
       const key = trackCacheKey(track);
       const cached = cache.get(key);
       if (cached) return cached;
-      if (cached === null) {
+      if (cached === null && force) {
+        cache.delete(key);
+        negativeAtRef.current.delete(key);
+      } else if (cached === null) {
         const at = negativeAtRef.current.get(key) ?? 0;
         if (Date.now() - at < 30 * 60 * 1000) return null;
         cache.delete(key);
@@ -1145,6 +1352,7 @@ export function SpotifyApp({ os }: AppProps) {
           artist: track.artist,
           durationMs: track.durMs,
           prefetch: false,
+          retry: force,
         })
         .then((res) => {
           const matched = res.ok ? res.videoId : null;
@@ -1307,7 +1515,9 @@ export function SpotifyApp({ os }: AppProps) {
         ytReadyRef.current = true;
         const pending = pendingVideoRef.current;
         if (pending && (ytMountRef.current?.warm || ytMountRef.current?.videoId !== pending)) {
-          ytCommand("loadVideoById", [pending, 0, "small"]);
+          if (ytFreshMutedRef.current) ytCommand("setVolume", [0]);
+          ytCommand("loadVideoById", [{ videoId: pending, startSeconds: 0, suggestedQuality: "small" }]);
+          ytCommand("seekTo", [0, true]);
         }
         return;
       }
@@ -1318,20 +1528,50 @@ export function SpotifyApp({ os }: AppProps) {
       const currentTime = Number(info.currentTime ?? NaN);
       const dur = Number(info.duration ?? NaN);
       const playerState = Number(info.playerState ?? NaN);
-      if (Number.isFinite(dur) && dur > 0) pushDuration(dur);
-      if (Number.isFinite(currentTime)) pushProgress(currentTime);
+      // While a fresh song is starting, updates from the previous
+      // song (different duration, mid-song position) are stale: they
+      // must not move the slider or consume the start-at-0 guard.
+      const expected = ytExpectedDurationRef.current;
+      const staleFresh =
+        ytFreshRef.current &&
+        expected > 0 &&
+        Number.isFinite(dur) &&
+        dur > 0 &&
+        Math.abs(dur - expected) > 20;
+      if (!staleFresh && Number.isFinite(dur) && dur > 0) pushDuration(dur);
       if (playerState === 1 || playerState === 3) ytHeardRef.current = true;
       if (playerState === 1) {
         setPlaying(true);
         setBuffering(false);
-        if (ytFreshRef.current) {
-          ytFreshRef.current = false;
-          // Never jump in in the middle: a fresh song starts at 0:00.
-          if (currentTime > 2) {
+        if (ytFreshRef.current && Number.isFinite(currentTime)) {
+          // Never jump in in the middle: the player stays muted
+          // until its position confirms the song really started at
+          // 0:00. Any position ahead of the time actually played
+          // (a resume position) seeks back to 0 while still muted,
+          // so the mid-song part is never heard.
+          const now = performance.now();
+          if (!ytFreshStartedAtRef.current) ytFreshStartedAtRef.current = now;
+          const elapsed = (now - ytFreshStartedAtRef.current) / 1000;
+          if (!staleFresh && currentTime > elapsed + 2.5 && ytFreshCorrectionsRef.current < 3) {
+            ytFreshCorrectionsRef.current += 1;
+            ytFreshStartedAtRef.current = now;
             ytCommand("seekTo", [0, true]);
             forceProgress(0);
+            return;
           }
+          if (!staleFresh && currentTime <= elapsed + 2.5) {
+            ytFreshRef.current = false;
+            if (ytFreshMutedRef.current) {
+              ytFreshMutedRef.current = false;
+              ytCommand("setVolume", [mutedRef.current ? 0 : volumeRef.current]);
+            }
+            pushProgress(currentTime);
+          } else {
+            forceProgress(0);
+          }
+          return;
         }
+        if (Number.isFinite(currentTime)) pushProgress(currentTime);
       } else if (playerState === 2) {
         setPlaying(false);
         setBuffering(false);
@@ -1362,8 +1602,11 @@ export function SpotifyApp({ os }: AppProps) {
       );
       const pending = pendingVideoRef.current;
       if (pending && !ytInfoSeenRef.current && ytReadyRef.current && (tries === 2 || tries === 6)) {
-        // The load command raced the player's startup; send it again.
-        ytCommand("loadVideoById", [pending, 0, "small"]);
+        // The load command raced the player's startup; send it again,
+        // still muted and pinned to 0:00 until the start confirms.
+        if (ytFreshMutedRef.current) ytCommand("setVolume", [0]);
+        ytCommand("loadVideoById", [{ videoId: pending, startSeconds: 0, suggestedQuality: "small" }]);
+        ytCommand("seekTo", [0, true]);
       } else if ((tries === 2 || tries === 5) && !ytHeardRef.current && pending) {
         // Nudge autoplay quickly, but only until the player answers —
         // never fight a pause the user just pressed.
@@ -1432,9 +1675,14 @@ export function SpotifyApp({ os }: AppProps) {
       setEmbed(null);
       setVideoId(null);
       setFullTrack(false);
+      setPreviewPending(false);
       setPlaying(false);
       setBuffering(true);
       ytFreshRef.current = true;
+      ytFreshStartedAtRef.current = 0;
+      ytFreshCorrectionsRef.current = 0;
+      ytFreshMutedRef.current = true;
+      ytExpectedDurationRef.current = track.durMs > 0 ? track.durMs / 1000 : 0;
       ytEndedRef.current = false;
       ytHeardRef.current = false;
       ytInfoSeenRef.current = false;
@@ -1442,8 +1690,17 @@ export function SpotifyApp({ os }: AppProps) {
 
       // Full song first — usually already resolved by the cache or by
       // prefetching while the previous song played / the pointer hovered.
-      const matched = await resolveFullTrack(track, true);
+      let matched = await resolveFullTrack(track, true);
       if (playSeqRef.current !== seq) return; // superseded by a newer tap
+      if (!matched) {
+        // One forced retry before giving up on the full song: a
+        // transient search failure or a remembered miss must not
+        // drop straight to a mid-song preview clip.
+        await new Promise((r) => window.setTimeout(r, 600));
+        if (playSeqRef.current !== seq) return;
+        matched = await resolveFullTrack(track, true, true);
+        if (playSeqRef.current !== seq) return;
+      }
       if (matched) {
         setFullTrack(true);
         setVideoId(matched);
@@ -1452,11 +1709,14 @@ export function SpotifyApp({ os }: AppProps) {
           // Fast path: load into the already-running (warmed) player
           // instead of rebuilding the iframe from scratch. If it is
           // still starting up, onReady/handshake sends the load.
+          // Muted until the position confirms a 0:00 start, so a
+          // resume position is never heard mid-song.
+          ytCommand("setVolume", [0]);
           if (ytReadyRef.current) {
-            ytCommand("loadVideoById", [matched, 0, "small"]);
+            ytCommand("loadVideoById", [{ videoId: matched, startSeconds: 0, suggestedQuality: "small" }]);
+            ytCommand("seekTo", [0, true]);
             ytCommand("playVideo");
           }
-          ytCommand("setVolume", [muted ? 0 : volume]);
           // Watchdog: if the running player never answers, rebuild it.
           window.setTimeout(() => {
             if (playSeqRef.current === seq && !ytHeardRef.current && !ytInfoSeenRef.current) {
@@ -1472,36 +1732,25 @@ export function SpotifyApp({ os }: AppProps) {
         return;
       }
 
-      // Fallbacks: preview clip, then the Spotify embed.
+      // No full version found. A 30-second preview clip starts
+      // mid-song, so it never autoplays as if it were the song:
+      // the player bar says so plainly and waits for an explicit
+      // tap on "Play 30-second preview".
+      ytFreshMutedRef.current = false;
+      ytCommand("setVolume", [muted ? 0 : volume]);
       if (track.preview) {
-        try {
-          const url = await mediaBlobUrl(track.preview);
-          if (playSeqRef.current !== seq) return;
-          os.notify(
-            "Spotify",
-            `Couldn't find the full version of “${track.title}” — playing a 30-second preview that starts mid-song.`,
-          );
-          if (audio.src !== url) audio.src = url;
-          else audio.load(); // same clip again: reload so it starts over
-          audio.volume = muted ? 0 : volume / 100;
-          forceDuration(30);
-          try {
-            audio.currentTime = 0;
-          } catch {
-            /* metadata not ready yet; reset again after play() */
-          }
-          forceProgress(0);
-          await audio.play();
-          if (playSeqRef.current === seq && audio.currentTime > 0.25) {
-            audio.currentTime = 0;
-            forceProgress(0);
-          }
-          prefetchUpcoming(tracks, index);
-          saveRecentSoon(track);
-          return;
-        } catch {
-          /* fall through to the embed / error below */
-        }
+        setBuffering(false);
+        setPlaying(false);
+        setPreviewPending(true);
+        forceProgress(0);
+        forceDuration(30);
+        os.notify(
+          "Spotify",
+          `Couldn't find the full version of “${track.title}”. Only a 30-second preview exists, and it starts mid-song — it won't play unless you tap Play preview.`,
+        );
+        prefetchUpcoming(tracks, index);
+        saveRecentSoon(track);
+        return;
       }
       if (playSeqRef.current !== seq) return;
       setBuffering(false);
@@ -1567,10 +1816,44 @@ export function SpotifyApp({ os }: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realLiked.length, prefetchList]);
 
+  const startPreview = useCallback(async () => {
+    const track = stateRef.current.queue[stateRef.current.queueIndex];
+    if (!track?.preview) return;
+    const audio = getAudio();
+    setPreviewPending(false);
+    setBuffering(true);
+    try {
+      const url = await mediaBlobUrl(track.preview);
+      if (audio.src !== url) audio.src = url;
+      else audio.load();
+      audio.volume = mutedRef.current ? 0 : volumeRef.current / 100;
+      forceDuration(30);
+      try {
+        audio.currentTime = 0;
+      } catch {
+        /* reset again after play() */
+      }
+      forceProgress(0);
+      await audio.play();
+      if (audio.currentTime > 0.25) {
+        audio.currentTime = 0;
+        forceProgress(0);
+      }
+    } catch {
+      setBuffering(false);
+      os.notify("Spotify", `Couldn't play the preview of “${track.title}” just now.`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [getAudio]);
+
   const seekTo = (seconds: number) => {
     const target = Math.max(0, seconds);
     if (videoId) {
       ytFreshRef.current = false;
+      if (ytFreshMutedRef.current) {
+        ytFreshMutedRef.current = false;
+        ytCommand("setVolume", [muted ? 0 : volume]);
+      }
       ytCommand("seekTo", [target, true]);
     } else if (audioRef.current) {
       audioRef.current.currentTime = target;
@@ -1580,6 +1863,10 @@ export function SpotifyApp({ os }: AppProps) {
   };
   const togglePlay = () => {
     if (!current) return;
+    if (previewPending) {
+      void startPreview();
+      return;
+    }
     if (videoId) {
       if (playing) {
         pendingVideoRef.current = null;
@@ -1624,7 +1911,8 @@ export function SpotifyApp({ os }: AppProps) {
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = muted ? 0 : volume / 100;
-    ytCommand("setVolume", [muted ? 0 : volume]);
+    // A fresh song stays muted until its 0:00 start is confirmed.
+    if (!ytFreshMutedRef.current) ytCommand("setVolume", [muted ? 0 : volume]);
   }, [volume, muted, videoId, ytCommand]);
 
   useEffect(
@@ -2056,6 +2344,87 @@ export function SpotifyApp({ os }: AppProps) {
     </button>
   );
 
+  // Only when the personal library file is truly absent does the
+  // optional Connect path appear — collapsed, never the first-open
+  // experience when Brian's library is bundled.
+  const standaloneConnectPanel =
+    os.standalone &&
+    isOwner &&
+    realItems.length === 0 &&
+    !bundledQuery.isLoading ? (
+      <div className="mb-6 max-w-xl rounded-xl border border-white/12 bg-[#1f1f1f] p-4">
+        <h3 className="mb-1 text-[16px] font-bold text-white">
+          Your Spotify library file is missing
+        </h3>
+        <p className="mb-3 leading-relaxed">
+          This copy doesn't include your synced library
+          (personal/spotify-library.json), so your playlists and Liked
+          Songs can't show yet. Search below still plays songs in full
+          from the beginning. Optionally, connect Spotify directly to
+          load your library on this Mac instead:
+        </p>
+        <details>
+          <summary className="mb-3 cursor-pointer font-semibold text-white">
+            Optional: connect Spotify directly
+          </summary>
+        <ol className="mb-3 list-decimal space-y-1 pl-5 leading-relaxed">
+          <li>
+            Open{" "}
+            <a
+              href="https://developer.spotify.com/dashboard"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-[#1ed760] underline"
+            >
+              developer.spotify.com/dashboard
+            </a>{" "}
+            and create an app (any name).
+          </li>
+          <li>
+            In that app's settings, add this exact Redirect URI:{" "}
+            <code className="rounded bg-black/50 px-1.5 py-0.5 text-white">
+              {typeof window !== "undefined" ? spotifyRedirectUri() : ""}
+            </code>
+          </li>
+          <li>Copy the app's Client ID, paste it below, and tap Connect Spotify.</li>
+          <li>Approve on Spotify's page. You'll come back here signed out — sign in as yourself and open Spotify.</li>
+        </ol>
+        <div className="flex flex-wrap gap-2">
+          <input
+            aria-label="Spotify Client ID"
+            value={spotifyClientId}
+            onChange={(e) => setSpotifyClientId(e.target.value)}
+            placeholder="Paste your Spotify Client ID"
+            className="min-w-0 flex-1 rounded-full bg-[#2a2a2a] px-4 py-2 text-white placeholder:text-[#8a8a8a]"
+          />
+          <button
+            type="button"
+            disabled={!spotifyClientId.trim()}
+            onClick={() =>
+              void startSpotifyConnect(spotifyClientId, os.accountEmail).catch(() =>
+                os.notify("Spotify", "Couldn't start Spotify sign-in just now."),
+              )
+            }
+            className="rounded-full bg-[#1ed760] px-4 py-2 font-bold text-black hover:bg-[#1ed760]/85 disabled:opacity-40"
+          >
+            Connect Spotify
+          </button>
+        </div>
+        {os.spotifyBridge && (
+          <p className="mt-3 leading-relaxed">
+            The real Spotify app on this Mac is reachable too: songs with
+            a Spotify link get a “Play in Spotify app” button in the
+            player bar, starting at 0:00.
+          </p>
+        )}
+        <p className="mt-2 leading-relaxed">
+          Search above already works and plays songs in full from the
+          beginning, connected or not.
+        </p>
+        </details>
+      </div>
+    ) : null;
+
   const syncLine = !isOwner ? (
     <p className="max-w-lg text-[12.5px] leading-relaxed">
       You're signed in as {os.userName} ({os.accountEmail}). Brian's
@@ -2067,9 +2436,11 @@ export function SpotifyApp({ os }: AppProps) {
       <span>
         {syncRunning
           ? "Syncing from your Spotify account…"
-          : syncStatus?.asOf
-            ? `Synced from your Spotify · ${new Date(syncStatus.asOf).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${realPlaylists.length} playlists · ${realAlbums.length} albums · ${realArtists.length} artists · ${realShows.length} shows · ${realLiked.length} liked songs`
-            : "Your real Spotify library will appear here once it syncs."}
+          : usingBundled
+            ? `Your Spotify library${bundledQuery.data?.asOf ? ` · synced ${new Date(bundledQuery.data.asOf).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""} · ${realPlaylists.length} playlists · ${realAlbums.length} albums · ${realArtists.length} artists · ${realShows.length} shows · ${realLiked.length} liked songs`
+            : syncStatus?.asOf
+              ? `Synced from your Spotify · ${new Date(syncStatus.asOf).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${realPlaylists.length} playlists · ${realAlbums.length} albums · ${realArtists.length} artists · ${realShows.length} shows · ${realLiked.length} liked songs`
+              : "Your real Spotify library will appear here once it syncs."}
       </span>
       {syncStatus?.error && !syncRunning && (
         <span className="text-[#f3727f]">{syncStatus.error}</span>
@@ -2156,13 +2527,14 @@ export function SpotifyApp({ os }: AppProps) {
           <>
             <h2 className="mb-1 mt-2 text-[22px] font-bold text-white">{greeting}, {os.userName.split(" ")[0] || os.userName}</h2>
             <div className="mb-4">{syncLine}</div>
+            {standaloneConnectPanel}
             {realItems.length === 0 ? (
               <p className="mb-6 max-w-md leading-relaxed">
                 {!isOwner
                   ? "Use Search to find songs, albums, and artists — everything plays in full, right here."
                   : syncRunning
                     ? "Pulling your playlists, albums, artists, shows, and Liked Songs from your Spotify account…"
-                    : "Nothing synced yet. Tap Refresh and your real library will show up here."}
+                    : os.standalone ? "Your library file is missing from this copy — see above. Search still plays everything in full." : "Nothing synced yet. Tap Refresh and your real library will show up here."}
               </p>
             ) : (
               <>
@@ -2550,6 +2922,7 @@ export function SpotifyApp({ os }: AppProps) {
               </div>
             </div>
             <div className="mb-3">{syncLine}</div>
+            {standaloneConnectPanel}
             {realLiked.length > 0 && (
               <div className="relative mb-3 max-w-md">
                 <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#b3b3b3]" />
@@ -3217,7 +3590,9 @@ export function SpotifyApp({ os }: AppProps) {
                   ? " · loading…"
                   : fullTrack
                     ? " · full song"
-                    : " · preview"}
+                    : previewPending
+                      ? " · preview only"
+                      : " · preview"}
               </span>
             </span>
             <button
@@ -3278,6 +3653,37 @@ export function SpotifyApp({ os }: AppProps) {
                 {repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
               </button>
             </div>
+            {os.spotifyBridge && current.spotifyId && (
+              <button
+                type="button"
+                aria-label={`Play ${current.title} in the Spotify app on this Mac`}
+                onClick={() => {
+                  void fetch("./api/spotify-control", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "play",
+                      uri: `spotify:track:${current.spotifyId}`,
+                    }),
+                  })
+                    .then(async (res) => {
+                      const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+                      os.notify(
+                        "Spotify",
+                        data.ok
+                          ? `Playing “${current.title}” in the Spotify app from the beginning.`
+                          : "Couldn't reach the Spotify app on this Mac. Open Spotify once, then try again.",
+                      );
+                    })
+                    .catch(() =>
+                      os.notify("Spotify", "Couldn't reach the Spotify app on this Mac."),
+                    );
+                }}
+                className="shrink-0 rounded-full bg-[#2a2a2a] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#3a3a3a]"
+              >
+                Play in Spotify app
+              </button>
+            )}
             <button
               type="button"
               aria-label="Show queue"
@@ -3327,6 +3733,21 @@ export function SpotifyApp({ os }: AppProps) {
             <p className="mt-0.5 text-center text-[11px] text-[#8a8a8a]">
               Loading “{current.title}”…
             </p>
+          ) : previewPending ? (
+            <div className="mt-1.5 rounded-md border border-amber-400/50 bg-amber-400/15 px-2.5 py-2 text-center text-[12px] font-semibold text-amber-200">
+              <p>
+                Only a 30-second preview of “{current.title}” could be
+                found, and preview clips start mid-song — so it isn't
+                playing. The full version couldn't be found.
+              </p>
+              <button
+                type="button"
+                onClick={() => void startPreview()}
+                className="mt-1.5 rounded-full bg-white px-3.5 py-1 text-[12px] font-bold text-black hover:bg-white/85"
+              >
+                Play 30-second preview (starts mid-song)
+              </button>
+            </div>
           ) : (
             <p className="mt-1.5 rounded-md border border-amber-400/50 bg-amber-400/15 px-2.5 py-1.5 text-center text-[12px] font-semibold text-amber-200">
               30-second preview — this clip starts mid-song. The full
