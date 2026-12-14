@@ -13,13 +13,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+ChevronDown,
 ChevronLeft,
 ChevronRight,
+ChevronUp,
+Download,
 ExternalLink,
+EyeOff,
 Globe,
 Home,
 LoaderCircle,
 Lock,
+Minus,
 Plus,
 RotateCcw,
 Search,
@@ -34,7 +39,7 @@ import { ToolbarBtn } from "./apps1";
 type Entry =
   | { kind: "start" }
   | { kind: "search"; query: string }
-  | { kind: "page"; url: string }
+  | { kind: "page"; url: string; body?: string }
   | { kind: "video"; url: string; videoId: string };
 
 interface Tab {
@@ -43,6 +48,8 @@ interface Tab {
   index: number;
   reloadKey: number;
   mode: "proxy" | "live";
+  private?: boolean;
+  zoom: number;
 }
 
 interface FetchedPage {
@@ -52,6 +59,22 @@ interface FetchedPage {
   html: string;
   error: string;
   status?: number;
+  favicon?: string;
+  contentType?: string;
+}
+
+interface SavedSite {
+  url: string;
+  title: string;
+  at: number;
+  count: number;
+}
+
+interface DownloadItem {
+  url: string;
+  name: string;
+  contentType: string;
+  at: number;
 }
 
 // Hosts verified to allow iframe embedding; if the server fetch is
@@ -157,16 +180,47 @@ function urlToEntry(rawUrl: string): Entry {
   return { kind: "page", url: rawUrl };
 }
 
-function parseStringList(raw: string | undefined): string[] {
+function parseSavedSites(raw: string | undefined): SavedSite[] {
   try {
     const parsed: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(parsed)
-      ? parsed.filter((b): b is string => typeof b === "string")
-      : [];
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedSite[] = [];
+    for (const row of parsed) {
+      if (typeof row === "string" && row) {
+        // Legacy format: bare URL list.
+        out.push({ url: row, title: "", at: 0, count: 1 });
+      } else if (row && typeof row === "object") {
+        const r = row as Partial<SavedSite>;
+        if (typeof r.url === "string" && r.url)
+          out.push({
+            url: r.url,
+            title: typeof r.title === "string" ? r.title : "",
+            at: typeof r.at === "number" ? r.at : 0,
+            count: typeof r.count === "number" ? r.count : 1,
+          });
+      }
+    }
+    return out;
   } catch {
     return [];
   }
 }
+
+function parseDownloads(raw: string | undefined): DownloadItem[] {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r): r is DownloadItem =>
+        !!r && typeof r === "object" && typeof (r as DownloadItem).url === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+const pageKey = (e: Entry): string =>
+  e.kind === "page" ? (e.body ? `${e.url}\nPOST\n${e.body}` : e.url) : "";
 
 function cleanSnippet(s: string): string {
   return s
@@ -180,7 +234,7 @@ function cleanSnippet(s: string): string {
 
 export function SafariApp({ os }: AppProps) {
   const [tabs, setTabs] = useState<Tab[]>([
-    { id: 1, history: [{ kind: "start" }], index: 0, reloadKey: 0, mode: "proxy" },
+    { id: 1, history: [{ kind: "start" }], index: 0, reloadKey: 0, mode: "proxy", zoom: 1 },
   ]);
   const [activeId, setActiveId] = useState(1);
   const [address, setAddress] = useState("");
@@ -189,19 +243,56 @@ export function SafariApp({ os }: AppProps) {
   const [searches, setSearches] = useState<
     Record<string, SearchResult[] | "loading" | "error">
   >({});
+  const [favicons, setFavicons] = useState<Record<string, string>>({});
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [suggestionIndex, setSuggestionIndex] = useState(-1);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState("");
+  const [findFound, setFindFound] = useState<boolean | null>(null);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [emptyTabs, setEmptyTabs] = useState<Set<number>>(new Set());
+  const [dragTabId, setDragTabId] = useState<number | null>(null);
   const nextId = useRef(2);
   const frameRefs = useRef(new Map<number, HTMLIFrameElement>());
   const fetchingRef = useRef(new Set<string>());
+  const cancelledRef = useRef(new Set<string>());
+  const recordedDownloadsRef = useRef(new Set<string>());
 
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
   const activeEntry = active.history[active.index] ?? { kind: "start" as const };
   const activeUrl = entryUrl(activeEntry);
 
-  const bookmarks = useMemo(() => parseStringList(os.settings["bookmarks"]), [os.settings]);
-  const recent = useMemo(
-    () => parseStringList(os.settings["safariHistory"]),
+  const bookmarkSites = useMemo(
+    () => parseSavedSites(os.settings["bookmarks"]),
     [os.settings],
   );
+  const bookmarks = useMemo(() => bookmarkSites.map((b) => b.url), [bookmarkSites]);
+  const historySites = useMemo(
+    () => parseSavedSites(os.settings["safariHistory"]),
+    [os.settings],
+  );
+  const recent = useMemo(
+    () => [...historySites].sort((a, b) => b.at - a.at),
+    [historySites],
+  );
+  const frequent = useMemo(
+    () =>
+      [...historySites]
+        .filter((h) => h.count > 1)
+        .sort((a, b) => b.count - a.count || b.at - a.at)
+        .slice(0, 8),
+    [historySites],
+  );
+  const downloads = useMemo(
+    () => parseDownloads(os.settings["safariDownloads"]),
+    [os.settings],
+  );
+  const historyRef = useRef(historySites);
+  historyRef.current = historySites;
+  const bookmarksRef = useRef(bookmarkSites);
+  bookmarksRef.current = bookmarkSites;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
   // Keep the address bar showing the active tab's current entry.
   useEffect(() => {
@@ -233,12 +324,28 @@ export function SafariApp({ os }: AppProps) {
           return { ...t, history, index: history.length - 1, mode: "proxy" as const };
         }),
       );
-      if (url) {
-        const next = [url, ...recent.filter((r) => r !== url)].slice(0, 15);
+      setEmptyTabs((prev) => {
+        if (!prev.has(tabId)) return prev;
+        const next = new Set(prev);
+        next.delete(tabId);
+        return next;
+      });
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (url && !tab?.private) {
+        const existing = historyRef.current.find((h) => h.url === url);
+        const next: SavedSite[] = [
+          {
+            url,
+            title: existing?.title ?? "",
+            at: Date.now(),
+            count: (existing?.count ?? 0) + 1,
+          },
+          ...historyRef.current.filter((h) => h.url !== url),
+        ].slice(0, 60);
         os.setSetting("safariHistory", JSON.stringify(next));
       }
     },
-    [os, recent],
+    [os],
   );
 
   const go = (raw: string) => {
@@ -254,12 +361,14 @@ export function SafariApp({ os }: AppProps) {
 
   const reload = () => {
     if (activeEntry.kind === "page" && active.mode === "proxy") {
+      const key = pageKey(activeEntry);
+      cancelledRef.current.delete(key);
       setPages((p) => {
         const next = { ...p };
-        delete next[activeEntry.url];
+        delete next[key];
         return next;
       });
-      fetchingRef.current.delete(activeEntry.url);
+      fetchingRef.current.delete(key);
     }
     if (activeEntry.kind === "search") {
       setSearches((s) => {
@@ -278,11 +387,11 @@ export function SafariApp({ os }: AppProps) {
     patchTab(activeId, { index, mode: "proxy" });
   };
 
-  const newTab = (entry: Entry = { kind: "start" }) => {
+  const newTab = (entry: Entry = { kind: "start" }, isPrivate = false) => {
     const id = nextId.current++;
     setTabs((ts) => [
       ...ts,
-      { id, history: [entry], index: 0, reloadKey: 0, mode: "proxy" },
+      { id, history: [entry], index: 0, reloadKey: 0, mode: "proxy", zoom: 1, private: isPrivate },
     ]);
     setActiveId(id);
   };
@@ -294,7 +403,7 @@ export function SafariApp({ os }: AppProps) {
         const freshId = nextId.current++;
         setActiveId(freshId);
         return [
-          { id: freshId, history: [{ kind: "start" as const }], index: 0, reloadKey: 0, mode: "proxy" as const },
+          { id: freshId, history: [{ kind: "start" as const }], index: 0, reloadKey: 0, mode: "proxy" as const, zoom: 1 },
         ];
       }
       if (id === activeId) setActiveId(next[next.length - 1]!.id);
@@ -305,9 +414,41 @@ export function SafariApp({ os }: AppProps) {
   const toggleBookmark = () => {
     if (!activeUrl) return;
     const next = bookmarks.includes(activeUrl)
-      ? bookmarks.filter((b) => b !== activeUrl)
-      : [...bookmarks, activeUrl];
+      ? bookmarkSites.filter((b) => b.url !== activeUrl)
+      : [
+          ...bookmarkSites,
+          {
+            url: activeUrl,
+            title: titles[activeUrl] ?? "",
+            at: Date.now(),
+            count: 1,
+          },
+        ];
     os.setSetting("bookmarks", JSON.stringify(next));
+  };
+
+  const stopLoading = () => {
+    if (activeEntry.kind === "page") {
+      const key = pageKey(activeEntry);
+      cancelledRef.current.add(key);
+      fetchingRef.current.delete(key);
+      setPages((p) => ({
+        ...p,
+        [key]: {
+          ok: false,
+          finalUrl: activeEntry.url,
+          title: "",
+          html: "",
+          error: "Loading stopped.",
+          status: 0,
+        },
+      }));
+    }
+    if (activeEntry.kind === "search") {
+      cancelledRef.current.add(`search:${activeEntry.query}`);
+      fetchingRef.current.delete(`search:${activeEntry.query}`);
+      setSearches((prev) => ({ ...prev, [activeEntry.query]: "error" }));
+    }
   };
 
   // Fetch proxied pages for every tab's current entry (cached by URL).
@@ -316,20 +457,80 @@ export function SafariApp({ os }: AppProps) {
       const entry = t.history[t.index];
       if (!entry || entry.kind !== "page" || t.mode !== "proxy") continue;
       const url = entry.url;
-      if (pages[url] || fetchingRef.current.has(url)) continue;
-      fetchingRef.current.add(url);
-      setPages((p) => ({ ...p, [url]: "loading" }));
+      const key = pageKey(entry);
+      if (pages[key] || fetchingRef.current.has(key)) continue;
+      if (cancelledRef.current.has(key)) continue;
+      fetchingRef.current.add(key);
+      setPages((p) => ({ ...p, [key]: "loading" }));
       const ownerTabId = t.id;
+      const ownerPrivate = !!t.private;
       api
-        .fetchPage({ url })
+        .fetchPage({
+          url,
+          method: entry.body ? "POST" : "GET",
+          body: entry.body ?? "",
+        })
         .then((res) => {
-          setPages((p) => ({ ...p, [url]: res }));
-          if (!res.ok && isFrameable(url)) {
+          if (cancelledRef.current.has(key)) return;
+          setPages((p) => ({ ...p, [key]: res }));
+          if (!res.ok && isFrameable(url) && !res.contentType) {
             patchTab(ownerTabId, { mode: "live" });
           }
-          if (res.title) setTitles((tt) => ({ ...tt, [url]: res.title }));
+          if (res.favicon)
+            setFavicons((f) => ({ ...f, [url]: res.favicon!, [res.finalUrl]: res.favicon! }));
+          if (res.title) {
+            setTitles((tt) => ({ ...tt, [url]: res.title, [res.finalUrl]: res.title }));
+            // Persist the real title into history/bookmarks.
+            if (!ownerPrivate) {
+              const hist = historyRef.current;
+              if (hist.some((h) => h.url === url && h.title !== res.title)) {
+                os.setSetting(
+                  "safariHistory",
+                  JSON.stringify(
+                    hist.map((h) => (h.url === url ? { ...h, title: res.title } : h)),
+                  ),
+                );
+              }
+            }
+            const marks = bookmarksRef.current;
+            if (marks.some((b) => b.url === url && b.title !== res.title)) {
+              os.setSetting(
+                "bookmarks",
+                JSON.stringify(
+                  marks.map((b) => (b.url === url ? { ...b, title: res.title } : b)),
+                ),
+              );
+            }
+          }
+          // Non-HTML: record a download (once per address per session).
+          if (
+            !res.ok &&
+            res.contentType &&
+            !/text\/html/i.test(res.contentType) &&
+            !recordedDownloadsRef.current.has(res.finalUrl)
+          ) {
+            recordedDownloadsRef.current.add(res.finalUrl);
+            const name =
+              decodeURIComponent(
+                new URL(res.finalUrl).pathname.split("/").filter(Boolean).pop() ??
+                  hostOf(res.finalUrl),
+              ) || hostOf(res.finalUrl);
+            const item: DownloadItem = {
+              url: res.finalUrl,
+              name,
+              contentType: res.contentType,
+              at: Date.now(),
+            };
+            os.setSetting(
+              "safariDownloads",
+              JSON.stringify(
+                [item, ...downloads.filter((d) => d.url !== item.url)].slice(0, 30),
+              ),
+            );
+            os.notify("Downloads", `${name} is ready in Safari downloads.`);
+          }
           // Follow redirects in the address bar.
-          if (res.ok && res.finalUrl && res.finalUrl !== url) {
+          if (res.ok && res.finalUrl && res.finalUrl !== url && !entry.body) {
             setTabs((ts) =>
               ts.map((tab) => {
                 const cur = tab.history[tab.index];
@@ -340,14 +541,13 @@ export function SafariApp({ os }: AppProps) {
               }),
             );
             setPages((p) => ({ ...p, [res.finalUrl]: res }));
-            if (res.title)
-              setTitles((tt) => ({ ...tt, [res.finalUrl]: res.title }));
           }
         })
         .catch(() => {
+          if (cancelledRef.current.has(key)) return;
           setPages((p) => ({
             ...p,
-            [url]: {
+            [key]: {
               ok: false,
               finalUrl: url,
               title: "",
@@ -356,8 +556,9 @@ export function SafariApp({ os }: AppProps) {
             },
           }));
         })
-        .finally(() => fetchingRef.current.delete(url));
+        .finally(() => fetchingRef.current.delete(key));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, pages]);
 
   // Run native searches for search entries (cached by query).
@@ -367,22 +568,36 @@ export function SafariApp({ os }: AppProps) {
       if (!entry || entry.kind !== "search") continue;
       const q = entry.query;
       if (searches[q] || fetchingRef.current.has(`search:${q}`)) continue;
+      if (cancelledRef.current.has(`search:${q}`)) continue;
       fetchingRef.current.add(`search:${q}`);
       setSearches((s) => ({ ...s, [q]: "loading" }));
       api
         .webSearch({ query: q })
-        .then((res) => setSearches((s) => ({ ...s, [q]: res.results })))
-        .catch(() => setSearches((s) => ({ ...s, [q]: "error" })))
+        .then((res) => {
+          if (!cancelledRef.current.has(`search:${q}`))
+            setSearches((s) => ({ ...s, [q]: res.results }));
+        })
+        .catch(() => {
+          if (!cancelledRef.current.has(`search:${q}`))
+            setSearches((s) => ({ ...s, [q]: "error" }));
+        })
         .finally(() => fetchingRef.current.delete(`search:${q}`));
     }
   }, [tabs, searches]);
 
-  // Link clicks inside proxied pages navigate the tab that owns the frame.
+  // Link clicks and form submits inside proxied pages navigate the tab
+  // that owns the frame (or a new tab for _blank / Cmd-click).
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as { type?: string; url?: string } | null;
-      if (!data || data.type !== "safari-nav" || typeof data.url !== "string")
-        return;
+      const data = e.data as {
+        type?: string;
+        url?: string;
+        newTab?: boolean;
+        body?: string;
+        reason?: string;
+        found?: boolean;
+      } | null;
+      if (!data || typeof data.type !== "string") return;
       let ownerId: number | null = null;
       for (const [tabId, frame] of frameRefs.current) {
         if (frame.contentWindow && frame.contentWindow === e.source) {
@@ -391,17 +606,91 @@ export function SafariApp({ os }: AppProps) {
         }
       }
       if (ownerId === null) return;
-      navigate(ownerId, urlToEntry(data.url));
+      if (data.type === "safari-nav" && typeof data.url === "string") {
+        const entry = urlToEntry(data.url);
+        if (data.newTab) newTab(entry);
+        else navigate(ownerId, entry);
+      } else if (data.type === "safari-form" && typeof data.url === "string") {
+        navigate(ownerId, {
+          kind: "page",
+          url: data.url,
+          body: typeof data.body === "string" ? data.body : "",
+        });
+      } else if (data.type === "safari-blocked") {
+        os.notify(
+          "Safari",
+          "Sign-in forms don't run in the in-browser page. Use Live page or open it in a new tab to sign in.",
+        );
+      } else if (data.type === "safari-empty") {
+        setEmptyTabs((prev) => new Set(prev).add(ownerId!));
+      } else if (data.type === "safari-find-result") {
+        setFindFound(!!data.found);
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate, activeId]);
 
   const activePage =
-    activeEntry.kind === "page" ? pages[activeEntry.url] : undefined;
+    activeEntry.kind === "page" ? pages[pageKey(activeEntry)] : undefined;
   const isLoading =
     (activeEntry.kind === "page" && active.mode === "proxy" && activePage === "loading") ||
     (activeEntry.kind === "search" && searches[activeEntry.query] === "loading");
+
+  // Zoom applies inside the proxied frame; re-send after each load.
+  useEffect(() => {
+    if (activeEntry.kind !== "page" || active.mode !== "proxy") return;
+    if (!activePage || activePage === "loading" || !activePage.ok) return;
+    frameRefs.current
+      .get(activeId)
+      ?.contentWindow?.postMessage(
+        { type: "safari-zoom", level: active.zoom },
+        "*",
+      );
+  }, [activeId, active.zoom, active.mode, activeEntry, activePage]);
+
+  const setZoom = (level: number) => {
+    const zoom = Math.min(2.5, Math.max(0.5, Math.round(level * 100) / 100));
+    patchTab(activeId, { zoom });
+  };
+
+  const runFind = (backwards = false) => {
+    if (!findText.trim()) return;
+    setFindFound(null);
+    frameRefs.current
+      .get(activeId)
+      ?.contentWindow?.postMessage(
+        { type: "safari-find", text: findText, backwards },
+        "*",
+      );
+  };
+
+  // Address-bar suggestions from bookmarks, history, and suggested sites.
+  const suggestions = useMemo(() => {
+    const q = address.trim().toLowerCase();
+    if (!addressFocused || q.length < 2) return [];
+    if (activeUrl && q === activeUrl.toLowerCase()) return [];
+    const seen = new Set<string>();
+    const pool: Array<{ url: string; title: string; kind: string }> = [
+      ...bookmarkSites.map((b) => ({ url: b.url, title: b.title, kind: "Bookmark" })),
+      ...recent.map((h) => ({ url: h.url, title: h.title, kind: "History" })),
+      ...SUGGESTED_SITES.map((x) => ({ url: x.url, title: x.name, kind: "Site" })),
+    ];
+    const out: typeof pool = [];
+    for (const item of pool) {
+      if (seen.has(item.url)) continue;
+      const hay = `${item.title} ${item.url} ${hostOf(item.url)}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+      seen.add(item.url);
+      out.push(item);
+      if (out.length >= 7) break;
+    }
+    return out;
+  }, [address, addressFocused, activeUrl, bookmarkSites, recent]);
+
+  const faviconFor = (url: string): string =>
+    favicons[url] ?? `https://${hostOf(url)}/favicon.ico`;
 
   const siteTile = (name: string, url: string) => (
     <button
@@ -410,8 +699,17 @@ export function SafariApp({ os }: AppProps) {
       onClick={() => navigate(activeId, urlToEntry(url))}
       className="flex flex-col items-center gap-2 rounded-xl bg-black/5 p-4 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10"
     >
-      <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-[var(--accent)] text-lg font-bold text-white">
+      <span className="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-lg bg-[var(--accent)] text-lg font-bold text-white">
         {(name[0] ?? "?").toUpperCase()}
+        <img
+          src={faviconFor(url)}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 h-full w-full bg-white object-contain p-1.5"
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
+        />
       </span>
       <span className="w-full truncate text-center font-medium">{name}</span>
       <span className="w-full truncate text-center text-[11px] text-[var(--win-dim)]">
@@ -461,15 +759,33 @@ export function SafariApp({ os }: AppProps) {
               />
             </div>
           </form>
+          {tab.private && (
+            <p className="mb-6 flex items-center gap-2 rounded-xl bg-black/8 px-4 py-3 font-medium dark:bg-white/10">
+              <EyeOff size={16} /> Private tab — pages you visit here aren't
+              saved to history.
+            </p>
+          )}
           <h2 className="mb-3 text-xl font-bold">Favorites</h2>
-          {bookmarks.length === 0 ? (
+          {bookmarkSites.length === 0 ? (
             <p className="mb-6 max-w-md text-[var(--win-dim)]">
               No favorites yet. Visit a page, then tap the star to keep it here.
             </p>
           ) : (
             <div className="mb-6 grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-3">
-              {bookmarks.map((b) => siteTile(titles[b] || hostOf(b), b))}
+              {bookmarkSites.map((b) =>
+                siteTile(b.title || titles[b.url] || hostOf(b.url), b.url),
+              )}
             </div>
+          )}
+          {frequent.length > 0 && !tab.private && (
+            <>
+              <h2 className="mb-3 text-xl font-bold">Frequently Visited</h2>
+              <div className="mb-6 grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-3">
+                {frequent.map((r) =>
+                  siteTile(r.title || titles[r.url] || hostOf(r.url), r.url),
+                )}
+              </div>
+            </>
           )}
           {recent.length > 0 && (
             <>
@@ -484,7 +800,11 @@ export function SafariApp({ os }: AppProps) {
                 </button>
               </div>
               <div className="mb-6 grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-3">
-                {recent.slice(0, 8).map((r) => siteTile(titles[r] || hostOf(r), r))}
+                {recent
+                  .slice(0, 8)
+                  .map((r) =>
+                    siteTile(r.title || titles[r.url] || hostOf(r.url), r.url),
+                  )}
               </div>
             </>
           )}
@@ -648,7 +968,7 @@ export function SafariApp({ os }: AppProps) {
       );
     }
 
-    const page = pages[entry.url];
+    const page = pages[pageKey(entry)];
     if (page === "loading" || page === undefined) {
       return wrap(
         <div className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--win-bg)] text-[var(--win-dim)]">
@@ -659,6 +979,49 @@ export function SafariApp({ os }: AppProps) {
     }
     if (!page.ok) {
       if (!isActive) return wrap(null);
+      const isDownload =
+        !!page.contentType && !/text\/html/i.test(page.contentType);
+      if (isDownload) {
+        const fileName =
+          decodeURIComponent(
+            new URL(page.finalUrl || entry.url).pathname
+              .split("/")
+              .filter(Boolean)
+              .pop() ?? hostOf(entry.url),
+          ) || hostOf(entry.url);
+        return wrap(
+          <div className="flex h-full items-center justify-center overflow-y-auto bg-[var(--win-bg)] p-6">
+            <div className="w-full max-w-sm text-center">
+              <span className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-black/10 dark:bg-white/10">
+                <Download size={28} />
+              </span>
+              <h2 className="mb-2 break-all text-lg font-bold">{fileName}</h2>
+              <p className="mb-5 text-[13px] leading-relaxed text-[var(--win-dim)]">
+                {page.contentType} from {hostOf(entry.url)}. It's saved in
+                your Safari downloads list.
+              </p>
+              <div className="flex flex-col items-center gap-2">
+                <a
+                  href={page.finalUrl || entry.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  download
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:brightness-110"
+                >
+                  <Download size={15} /> Download file
+                </a>
+                <button
+                  type="button"
+                  onClick={() => step(-1)}
+                  className="rounded-lg bg-black/10 px-4 py-2 font-semibold dark:bg-white/10"
+                >
+                  Back
+                </button>
+              </div>
+            </div>
+          </div>,
+        );
+      }
       return wrap(
         <div className="flex h-full items-center justify-center overflow-y-auto bg-[var(--win-bg)] p-6">
           <div className="w-full max-w-sm text-center">
@@ -701,8 +1064,45 @@ export function SafariApp({ os }: AppProps) {
       );
     }
     return wrap(
+      <div className="relative h-full w-full">
+        {isActive && emptyTabs.has(tab.id) && (
+          <div className="absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-[#1c1c1e]/92 px-4 py-2 text-[12.5px] text-white backdrop-blur">
+            <span className="min-w-0 flex-1">
+              This page came up mostly empty — it may need its live version.
+            </span>
+            <button
+              type="button"
+              onClick={() => patchTab(tab.id, { mode: "live" })}
+              className="shrink-0 rounded-full bg-white/18 px-3 py-1 font-semibold hover:bg-white/28"
+            >
+              Try live page
+            </button>
+            <a
+              href={entry.url}
+              target="_blank"
+              rel="noreferrer"
+              className="shrink-0 rounded-full bg-white/18 px-3 py-1 font-semibold hover:bg-white/28"
+            >
+              Open in new tab
+            </a>
+            <button
+              type="button"
+              aria-label="Dismiss empty page notice"
+              onClick={() =>
+                setEmptyTabs((prev) => {
+                  const next = new Set(prev);
+                  next.delete(tab.id);
+                  return next;
+                })
+              }
+              className="shrink-0 rounded-full p-1 hover:bg-white/18"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
       <iframe
-        key={`${tab.id}:proxy:${entry.url}:${tab.reloadKey}`}
+        key={`${tab.id}:proxy:${pageKey(entry)}:${tab.reloadKey}`}
         ref={(el) => {
           if (el) frameRefs.current.set(tab.id, el);
         }}
@@ -715,30 +1115,98 @@ export function SafariApp({ os }: AppProps) {
         // clicks still reach Safari via the injected postMessage hook.
         sandbox="allow-scripts allow-forms allow-presentation"
         allow="fullscreen; autoplay; encrypted-media; picture-in-picture; clipboard-write"
-      />,
+      />
+      </div>,
     );
   };
 
   return (
-    <div className="flex h-full flex-col text-[13px] text-[var(--win-text)]">
+    <div
+      className="flex h-full flex-col text-[13px] text-[var(--win-text)]"
+      onKeyDown={(e) => {
+        if (!(e.metaKey || e.ctrlKey)) return;
+        const k = e.key.toLowerCase();
+        if (k === "f") {
+          e.preventDefault();
+          setFindOpen(true);
+        } else if (k === "t") {
+          e.preventDefault();
+          newTab();
+        } else if (k === "w") {
+          e.preventDefault();
+          closeTab(activeId);
+        } else if (k === "=" || k === "+") {
+          e.preventDefault();
+          setZoom(active.zoom + 0.1);
+        } else if (k === "-") {
+          e.preventDefault();
+          setZoom(active.zoom - 0.1);
+        } else if (k === "0") {
+          e.preventDefault();
+          setZoom(1);
+        }
+      }}
+    >
       {/* Tab bar */}
       <div className="mac-toolbar flex items-center gap-1.5 overflow-x-auto px-2.5 py-[6px]">
         {tabs.map((t) => {
           const entry = t.history[t.index] ?? { kind: "start" as const };
           const label = entryLabel(entry, titles);
+          const url = entryUrl(entry);
+          const loading =
+            entry.kind === "page" &&
+            t.mode === "proxy" &&
+            pages[pageKey(entry)] === "loading";
           return (
             <div
               key={t.id}
-              className={`group flex h-[30px] w-44 shrink-0 items-center gap-1 rounded-[8px] px-2.5 transition ${
-                t.id === activeId
-                  ? "bg-[var(--win-bg)] shadow-[0_1px_5px_rgba(0,0,0,0.22),inset_0_0_0_0.5px_rgba(0,0,0,0.06)]"
-                  : "bg-black/5 hover:bg-black/9 dark:bg-white/6 dark:hover:bg-white/10"
+              draggable
+              onDragStart={() => setDragTabId(t.id)}
+              onDragEnd={() => setDragTabId(null)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (dragTabId === null || dragTabId === t.id) return;
+                setTabs((ts) => {
+                  const from = ts.findIndex((x) => x.id === dragTabId);
+                  const to = ts.findIndex((x) => x.id === t.id);
+                  if (from < 0 || to < 0) return ts;
+                  const next = [...ts];
+                  const [moved] = next.splice(from, 1);
+                  next.splice(to, 0, moved!);
+                  return next;
+                });
+              }}
+              className={`group flex h-[30px] w-44 shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 transition ${
+                t.private
+                  ? t.id === activeId
+                    ? "bg-[#2c2c2e] text-white shadow-[0_1px_5px_rgba(0,0,0,0.35)]"
+                    : "bg-black/35 text-white/85 hover:bg-black/45"
+                  : t.id === activeId
+                    ? "bg-[var(--win-bg)] shadow-[0_1px_5px_rgba(0,0,0,0.22),inset_0_0_0_0.5px_rgba(0,0,0,0.06)]"
+                    : "bg-black/5 hover:bg-black/9 dark:bg-white/6 dark:hover:bg-white/10"
               }`}
             >
+              {loading ? (
+                <LoaderCircle size={13} className="shrink-0 animate-spin" />
+              ) : t.private ? (
+                <EyeOff size={13} className="shrink-0" />
+              ) : url ? (
+                <img
+                  src={faviconFor(url)}
+                  alt=""
+                  aria-hidden
+                  className="h-[15px] w-[15px] shrink-0 rounded-[3px] bg-white object-contain"
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                />
+              ) : (
+                <Globe size={13} className="shrink-0 opacity-60" />
+              )}
               <button
                 type="button"
                 onClick={() => setActiveId(t.id)}
-                aria-label={`Tab: ${label}`}
+                aria-label={`Tab: ${label}${t.private ? " (private)" : ""}`}
                 className="min-w-0 flex-1 truncate text-left"
               >
                 {label}
@@ -757,10 +1225,20 @@ export function SafariApp({ os }: AppProps) {
         <button
           type="button"
           aria-label="New tab"
+          title="New tab"
           onClick={() => newTab()}
           className="flex h-[28px] w-[30px] shrink-0 items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
         >
           <Plus size={15} />
+        </button>
+        <button
+          type="button"
+          aria-label="New private tab"
+          title="New private tab — visits aren't saved to history"
+          onClick={() => newTab({ kind: "start" }, true)}
+          className="flex h-[28px] w-[30px] shrink-0 items-center justify-center rounded-[6px] text-[var(--win-dim)] transition hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+        >
+          <EyeOff size={15} />
         </button>
       </div>
 
@@ -776,13 +1254,19 @@ export function SafariApp({ os }: AppProps) {
         >
           <ChevronRight size={18} />
         </ToolbarBtn>
-        <ToolbarBtn
-          label="Reload page"
-          onClick={reload}
-          disabled={activeEntry.kind === "start"}
-        >
-          <RotateCcw size={15} className={isLoading ? "animate-spin" : ""} />
-        </ToolbarBtn>
+        {isLoading ? (
+          <ToolbarBtn label="Stop loading" onClick={stopLoading}>
+            <X size={16} />
+          </ToolbarBtn>
+        ) : (
+          <ToolbarBtn
+            label="Reload page"
+            onClick={reload}
+            disabled={activeEntry.kind === "start"}
+          >
+            <RotateCcw size={15} />
+          </ToolbarBtn>
+        )}
         <ToolbarBtn
           label="Start page"
           onClick={() => navigate(activeId, { kind: "start" })}
@@ -790,16 +1274,22 @@ export function SafariApp({ os }: AppProps) {
           <Home size={16} />
         </ToolbarBtn>
         <form
-          className="mx-auto min-w-0 w-full max-w-[560px] flex-1 px-2"
+          className="relative mx-auto min-w-0 w-full max-w-[560px] flex-1 px-2"
           onSubmit={(e) => {
             e.preventDefault();
-            go(address);
+            const picked =
+              suggestionIndex >= 0 ? suggestions[suggestionIndex] : undefined;
+            if (picked) navigate(activeId, urlToEntry(picked.url));
+            else go(address);
+            setAddressFocused(false);
             (e.target as HTMLFormElement).querySelector("input")?.blur();
           }}
         >
           <div className="relative">
             <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--win-dim)]">
-              {activeUrl?.startsWith("https://") ? (
+              {active.private ? (
+                <EyeOff size={13} />
+              ) : activeUrl?.startsWith("https://") ? (
                 <Lock size={12} />
               ) : (
                 <Search size={13} />
@@ -808,12 +1298,28 @@ export function SafariApp({ os }: AppProps) {
             <input
               aria-label="Address and search"
               value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              onFocus={(e) => e.target.select()}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                setSuggestionIndex(-1);
+              }}
+              onFocus={(e) => {
+                setAddressFocused(true);
+                e.target.select();
+              }}
+              onBlur={() => {
+                window.setTimeout(() => setAddressFocused(false), 150);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   setAddress(activeEntry.kind === "search" ? activeEntry.query : (activeUrl ?? ""));
+                  setAddressFocused(false);
                   e.currentTarget.blur();
+                } else if (e.key === "ArrowDown" && suggestions.length > 0) {
+                  e.preventDefault();
+                  setSuggestionIndex((i) => Math.min(suggestions.length - 1, i + 1));
+                } else if (e.key === "ArrowUp" && suggestions.length > 0) {
+                  e.preventDefault();
+                  setSuggestionIndex((i) => Math.max(-1, i - 1));
                 }
               }}
               placeholder="Search or enter website name"
@@ -824,34 +1330,158 @@ export function SafariApp({ os }: AppProps) {
               className="mac-searchfield h-[30px] w-full !rounded-[9px] pl-8 pr-3 text-center text-[13.5px] placeholder:text-[var(--win-dim)] focus:text-left"
             />
           </div>
+          {suggestions.length > 0 && (
+            <div className="mac-menu absolute inset-x-2 top-[36px] z-50 overflow-hidden py-1">
+              {suggestions.map((item, i) => (
+                <button
+                  key={item.url}
+                  type="button"
+                  aria-label={`Go to ${item.title || hostOf(item.url)}`}
+                  onMouseEnter={() => setSuggestionIndex(i)}
+                  onClick={() => {
+                    navigate(activeId, urlToEntry(item.url));
+                    setAddressFocused(false);
+                  }}
+                  className={`flex w-full items-center gap-2.5 px-3 py-[6px] text-left ${
+                    i === suggestionIndex
+                      ? "bg-[var(--accent)] text-white"
+                      : ""
+                  }`}
+                >
+                  <img
+                    src={faviconFor(item.url)}
+                    alt=""
+                    aria-hidden
+                    className="h-4 w-4 shrink-0 rounded-[3px] bg-white object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {item.title || hostOf(item.url)}
+                  </span>
+                  <span className="max-w-[45%] truncate text-[11.5px] opacity-65">
+                    {hostOf(item.url)}
+                  </span>
+                  <span className="shrink-0 text-[11px] opacity-55">{item.kind}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </form>
         {activeEntry.kind === "page" && (
-          <button
-            type="button"
-            aria-label={
-              active.mode === "live"
-                ? "Back to in-browser page"
-                : "Load live page directly"
-            }
-            aria-pressed={active.mode === "live"}
-            title={
-              active.mode === "live"
-                ? "Live page — click for the in-browser version (links stay in Safari)"
-                : "Load the live page directly (for interactive sites)"
-            }
-            onClick={() =>
-              patchTab(activeId, { mode: active.mode === "live" ? "proxy" : "live" })
-            }
-            className={`flex h-[28px] shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium ${
-              active.mode === "live"
-                ? "bg-[var(--accent)] text-white"
-                : "text-[var(--win-dim)] hover:bg-black/10 hover:text-[var(--win-text)] dark:hover:bg-white/10"
-            }`}
-          >
-            <Globe size={14} />
-            <span className="hidden sm:inline">Live</span>
-          </button>
+          <>
+            <div className="hidden shrink-0 items-center md:flex" role="group" aria-label="Page zoom">
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => setZoom(active.zoom - 0.1)}
+                className="flex h-[28px] w-[24px] items-center justify-center rounded-[6px] text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+              >
+                <Minus size={13} />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset zoom"
+                title="Reset zoom"
+                onClick={() => setZoom(1)}
+                className="h-[28px] min-w-[42px] rounded-[6px] px-1 text-[11.5px] font-medium text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+              >
+                {Math.round(active.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => setZoom(active.zoom + 0.1)}
+                className="flex h-[28px] w-[24px] items-center justify-center rounded-[6px] text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            <ToolbarBtn
+              label="Find in page"
+              onClick={() => setFindOpen((v) => !v)}
+            >
+              <Search size={15} />
+            </ToolbarBtn>
+            <button
+              type="button"
+              aria-label={
+                active.mode === "live"
+                  ? "Back to in-browser page"
+                  : "Load live page directly"
+              }
+              aria-pressed={active.mode === "live"}
+              title={
+                active.mode === "live"
+                  ? "Live page — click for the in-browser version (links stay in Safari)"
+                  : "Load the live page directly (for interactive sites)"
+              }
+              onClick={() =>
+                patchTab(activeId, { mode: active.mode === "live" ? "proxy" : "live" })
+              }
+              className={`flex h-[28px] shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium ${
+                active.mode === "live"
+                  ? "bg-[var(--accent)] text-white"
+                  : "text-[var(--win-dim)] hover:bg-black/10 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+              }`}
+            >
+              <Globe size={14} />
+              <span className="hidden sm:inline">Live</span>
+            </button>
+          </>
         )}
+        <div className="relative shrink-0">
+          <ToolbarBtn
+            label="Downloads"
+            onClick={() => setDownloadsOpen((v) => !v)}
+          >
+            <Download size={15} />
+          </ToolbarBtn>
+          {downloadsOpen && (
+            <div className="mac-menu absolute right-0 top-[34px] z-50 w-[300px] max-w-[86vw] p-2">
+              <p className="px-2 pb-1.5 pt-1 text-[12px] font-semibold uppercase tracking-wide opacity-60">
+                Downloads
+              </p>
+              {downloads.length === 0 ? (
+                <p className="px-2 pb-2 text-[12.5px] opacity-70">
+                  Nothing downloaded yet. Files you open in Safari land here.
+                </p>
+              ) : (
+                <ul className="max-h-[300px] overflow-y-auto">
+                  {downloads.map((d) => (
+                    <li key={`${d.url}-${d.at}`}>
+                      <a
+                        href={d.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        download
+                        className="flex items-center gap-2.5 rounded-lg px-2 py-[7px] hover:bg-black/8 dark:hover:bg-white/10"
+                      >
+                        <Download size={15} className="shrink-0 opacity-60" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{d.name}</span>
+                          <span className="block truncate text-[11.5px] opacity-60">
+                            {d.contentType} · {new Date(d.at).toLocaleDateString()}
+                          </span>
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {downloads.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => os.setSetting("safariDownloads", "[]")}
+                  className="mt-1 w-full rounded-lg px-2 py-[6px] text-left text-[12.5px] text-[#ff453a] hover:bg-black/8 dark:hover:bg-white/10"
+                >
+                  Clear downloads
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <ToolbarBtn
           label={
             activeUrl && bookmarks.includes(activeUrl)
@@ -888,6 +1518,57 @@ export function SafariApp({ os }: AppProps) {
           </div>
         )}
       </div>
+
+      {/* Find bar */}
+      {findOpen && (
+        <div className="mac-toolbar flex items-center gap-1.5 px-3 py-[6px]">
+          <Search size={14} className="shrink-0 text-[var(--win-dim)]" />
+          <input
+            aria-label="Find in page"
+            autoFocus
+            value={findText}
+            onChange={(e) => {
+              setFindText(e.target.value);
+              setFindFound(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") runFind(e.shiftKey);
+              if (e.key === "Escape") setFindOpen(false);
+            }}
+            placeholder="Find in page"
+            className="mac-searchfield h-[28px] w-56 px-2.5 text-[13px]"
+          />
+          <button
+            type="button"
+            aria-label="Find previous"
+            onClick={() => runFind(true)}
+            className="flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+          >
+            <ChevronUp size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label="Find next"
+            onClick={() => runFind(false)}
+            className="flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+          >
+            <ChevronDown size={15} />
+          </button>
+          {findFound !== null && (
+            <span role="status" className="text-[12px] text-[var(--win-dim)]">
+              {findFound ? "Found" : "Not found"}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label="Close find bar"
+            onClick={() => setFindOpen(false)}
+            className="ml-auto flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--win-dim)] hover:bg-black/8 hover:text-[var(--win-text)] dark:hover:bg-white/10"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Page area */}
       <div className="relative min-h-0 flex-1 bg-white dark:bg-[#1c1c1e]">

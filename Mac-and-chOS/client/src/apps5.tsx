@@ -34,13 +34,7 @@ ZoomOut,
 } from "lucide-react";
 import { PdfViewer } from "./shims";
 import { MapViewer } from "./shims";
-// Fairbanks map art: the per-app ZIP includes the real image. This
-// GitHub copy is text-only, so it uses a muted stand-in.
-const fairbanksMap =
-  "data:image/svg+xml," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700"><rect width="900" height="700" fill="#dfe8d8"/><path d="M0 480 Q300 400 520 470 T900 430" fill="none" stroke="#7fa3b8" stroke-width="46"/><path d="M120 700 L420 120 L900 260" fill="none" stroke="#c9b18c" stroke-width="18"/><circle cx="450" cy="350" r="16" fill="#b5654a"/><text x="450" y="320" font-family="sans-serif" font-size="34" text-anchor="middle" fill="#334155">Fairbanks</text></svg>`,
-  );
+import fairbanksMap from "./assets/fairbanks-map.png";
 import { fileToBase64 } from "./shims";
 import {
 AppIcon,

@@ -37,6 +37,8 @@ AppIcon,
 INSTALLED_APPS,
 SiriOrb,
 MirroredIcon,
+MirroredContextMenu,
+mirroredHostLabel,
 makeMirroredApp,
 parseAppsImport,
 parseMirroredApps,
@@ -291,6 +293,9 @@ export function App() {
   const [mailBridge, setMailBridge] = useState(false);
   const [spotifyBridge, setSpotifyBridge] = useState(false);
   const [standalone, setStandalone] = useState(false);
+  const [hostPlatform, setHostPlatform] = useState("");
+  const [launchingMirroredIds, setLaunchingMirroredIds] = useState<Set<string>>(new Set());
+  const [runningMirroredIds, setRunningMirroredIds] = useState<Set<string>>(new Set());
   const [loginReason, setLoginReason] = useState<"boot" | "lock" | "logout" | "sleep">("boot");
   const [screenSaverOn, setScreenSaverOn] = useState(false);
   const bootStartRef = useRef(0);
@@ -661,11 +666,31 @@ export function App() {
     );
     const seen = new Set<string>();
     const out: MirroredApp[] = [];
+    // A saved entry (added by name or an old import, with no path or
+    // icon) must not shadow the fresh local scan of the same app: the
+    // scan's real path/icon win, so Launchpad shows the app's actual
+    // logo instead of a letter tile forever.
+    const localByName = new Map(
+      localAppsList.map((item) => [
+        item.name.replace(/\.app$/i, "").trim().toLowerCase(),
+        item,
+      ]),
+    );
     for (const app of persistedMirroredApps) {
       const key = app.name.toLowerCase();
-      if (hidden.has(key) || seen.has(key)) continue;
+      if (hidden.has(key) || seen.has(key) || installedNames.has(key)) continue;
       seen.add(key);
-      out.push(app);
+      const local = localByName.get(key);
+      out.push(
+        local
+          ? {
+              ...app,
+              path: local.path ?? app.path,
+              icon: local.icon ?? app.icon,
+              source: "local" as const,
+            }
+          : app,
+      );
     }
     for (const item of localAppsList) {
       const clean = item.name.replace(/\.app$/i, "").trim();
@@ -723,18 +748,38 @@ export function App() {
       const persisted = persistedMirroredRef.current;
       const seen = new Set(persisted.map((a) => a.name.toLowerCase()));
       const fresh: MirroredApp[] = [];
+      // Re-importing/scanning an app that is already saved upgrades the
+      // saved row with the real path/icon instead of skipping it, so a
+      // letter-tile entry gains its actual logo.
+      const upgrades = new Map<string, { path?: string; icon?: string }>();
       for (const item of list) {
         const clean = item.name.replace(/\.app$/i, "").trim();
-        if (!clean || installedNames.has(clean.toLowerCase()) || seen.has(clean.toLowerCase()))
+        if (!clean || installedNames.has(clean.toLowerCase())) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) {
+          if (item.path || item.icon) upgrades.set(key, item);
           continue;
-        seen.add(clean.toLowerCase());
+        }
+        seen.add(key);
         fresh.push(makeMirroredApp(clean, source, item));
       }
+      let upgradedAny = false;
+      const upgraded = persisted.map((app) => {
+        const item = upgrades.get(app.name.toLowerCase());
+        if (!item) return app;
+        const next = {
+          ...app,
+          path: item.path ?? app.path,
+          icon: item.icon ?? app.icon,
+        };
+        if (next.path !== app.path || next.icon !== app.icon) upgradedAny = true;
+        return next;
+      });
       // Explicitly adding/importing an app un-hides it.
       const unhide = new Set(list.map((i) => i.name.replace(/\.app$/i, "").trim().toLowerCase()));
       const hidden = hiddenMirroredRef.current.filter((n) => !unhide.has(n));
-      if (fresh.length > 0 || hidden.length !== hiddenMirroredRef.current.length)
-        saveMirroredApps([...persisted, ...fresh], hidden);
+      if (fresh.length > 0 || upgradedAny || hidden.length !== hiddenMirroredRef.current.length)
+        saveMirroredApps([...upgraded, ...fresh], hidden);
       return fresh.length;
     },
     [saveMirroredApps],
@@ -770,6 +815,20 @@ export function App() {
     localSyncInFlightRef.current = true;
     localSyncAtRef.current = Date.now();
     try {
+      try {
+        const res = await fetch("./api/host-info", {
+          headers: { Accept: "application/json" },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { platform?: string };
+          if (data.platform) {
+            setHostPlatform(data.platform);
+            setStandalone(true);
+          }
+        }
+      } catch {
+        /* not standalone */
+      }
       // Standalone bridges: the local server reports whether it can
       // send through the real Messages / Mail apps on this Mac.
       for (const [endpoint, apply] of [
@@ -869,12 +928,34 @@ export function App() {
       persistedNames.add(key);
       missing.push(makeMirroredApp(clean, "local", item));
     }
-    if (missing.length === 0) return;
-    const signature = `${account.email}|${missing.map((a) => a.name.toLowerCase()).join(",")}|${persistedMirroredApps.length}`;
+    // Saved rows from before icon support (or added by name) get the
+    // scan's real path/icon written back, so the logo sticks across
+    // reloads instead of depending on the in-memory merge above.
+    const localByName = new Map(
+      localAppsList.map((item) => [
+        item.name.replace(/\.app$/i, "").trim().toLowerCase(),
+        item,
+      ]),
+    );
+    let upgradedAny = false;
+    const upgraded = persistedMirroredApps.map((app) => {
+      const local = localByName.get(app.name.toLowerCase());
+      if (!local) return app;
+      const next = {
+        ...app,
+        path: local.path ?? app.path,
+        icon: local.icon ?? app.icon,
+        source: "local" as const,
+      };
+      if (next.path !== app.path || next.icon !== app.icon) upgradedAny = true;
+      return next;
+    });
+    if (missing.length === 0 && !upgradedAny) return;
+    const signature = `${account.email}|${missing.map((a) => a.name.toLowerCase()).join(",")}|${upgradedAny ? "icons" : ""}|${persistedMirroredApps.length}`;
     const last = mergeAttemptRef.current;
     if (last.signature === signature && Date.now() - last.at < 10000) return;
     mergeAttemptRef.current = { signature, at: Date.now() };
-    saveMirroredApps([...persistedMirroredApps, ...missing]);
+    saveMirroredApps([...upgraded, ...missing]);
   }, [
     account,
     sessionToken,
@@ -940,18 +1021,102 @@ export function App() {
     },
     [],
   );
-  const launchMirroredApp = useCallback(async (app: MirroredApp): Promise<boolean> => {
-    try {
-      const res = await fetch("./launch-app", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: app.name, path: app.path ?? "" }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }, []);
+  const canLaunchLocalApps = standalone || localMacApps;
+  const launchMirroredApp = useCallback(
+    async (app: MirroredApp): Promise<{ ok: boolean; error?: string }> => {
+      setLaunchingMirroredIds((prev) => new Set(prev).add(app.id));
+      try {
+        const res = await fetch("./launch-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: app.name, path: app.path ?? "" }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (res.ok && data.ok !== false) {
+          setRunningMirroredIds((prev) => new Set(prev).add(app.id));
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: data.error ?? `The local server answered ${res.status}.`,
+        };
+      } catch {
+        return {
+          ok: false,
+          error: "Couldn't reach the local Mac-and-chOS server.",
+        };
+      } finally {
+        setLaunchingMirroredIds((prev) => {
+          const next = new Set(prev);
+          next.delete(app.id);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+  const revealMirroredApp = useCallback(
+    async (app: MirroredApp): Promise<void> => {
+      try {
+        const res = await fetch("./api/reveal-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: app.name, path: app.path ?? "" }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!res.ok || data.ok === false)
+          notify(
+            "Applications",
+            data.error ?? `Couldn't show ${app.name} in Finder.`,
+          );
+      } catch {
+        notify(
+          "Applications",
+          `Couldn't show ${app.name} — the local server didn't answer.`,
+        );
+      }
+    },
+    [notify],
+  );
+  // Running indicator for local apps, where the host can report it:
+  // poll the standalone server while signed in; apps launched from
+  // here are marked running immediately and confirmed/cleared here.
+  useEffect(() => {
+    if (!canLaunchLocalApps || mirroredApps.length === 0) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch("./api/running-apps", {
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { names?: string[] };
+        if (!Array.isArray(data.names) || cancelled) return;
+        const running = new Set(data.names.map((n) => n.toLowerCase()));
+        setRunningMirroredIds(
+          new Set(
+            mirroredApps
+              .filter((a) => running.has(a.name.toLowerCase()))
+              .map((a) => a.id),
+          ),
+        );
+      } catch {
+        /* host can't report running apps; keep launch marks */
+      }
+    };
+    void poll();
+    const t = window.setInterval(poll, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(t);
+    };
+  }, [canLaunchLocalApps, mirroredApps]);
 
   const os: OS = useMemo(
     () => ({
@@ -975,26 +1140,43 @@ export function App() {
       addMirroredApps,
       removeMirroredApp,
       openMirroredApp: (app) => {
-        // Standalone on the physical Mac: clicking a mirrored real
-        // app launches it, like Launchpad on a real Mac. In the Muse
-        // space (which cannot scan or launch Mac apps) it opens the
-        // mirrored-app window explaining the import fallback.
-        if (localMacApps && (app.source === "local" || app.path)) {
+        // Standalone on Brian's computer: clicking a local app opens
+        // the real app there, like Launchpad on a real Mac. In the
+        // Muse space (no bridge) it opens the mirrored-app window
+        // explaining it launches from the standalone app — never a
+        // dead click.
+        if (canLaunchLocalApps) {
           setOverlay(null);
-          notify("Applications", `Opening ${app.name} on your Mac…`);
-          void launchMirroredApp(app).then((ok) => {
-            if (!ok)
+          notify(
+            "Applications",
+            `Opening ${app.name} on ${mirroredHostLabel(hostPlatform)}…`,
+          );
+          void launchMirroredApp(app).then((result) => {
+            if (result.ok) {
               notify(
                 "Applications",
-                `Couldn't open ${app.name} from Mac-and-chOS. Open it from your Mac's Dock or Applications folder.`,
+                `${app.name} opened on ${mirroredHostLabel(hostPlatform)}.`,
               );
+            } else {
+              notify(
+                "Applications",
+                result.error ??
+                  `Couldn't open ${app.name} from Mac-and-chOS.`,
+              );
+              openApp("mirrored", { path: app.id, title: app.name });
+            }
           });
           return;
         }
         openApp("mirrored", { path: app.id, title: app.name });
       },
       localMacApps,
+      canLaunchLocalApps,
+      hostPlatform,
+      launchingMirroredIds,
+      runningMirroredIds,
       launchMirroredApp,
+      revealMirroredApp,
       messagesBridge,
       sendIMessage,
       standalone,
@@ -1108,7 +1290,7 @@ export function App() {
     }),
     // openApp/openFile are stable via refs below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, launchMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, spotifyBridge, sendMail],
+    [state, settings, dark, accent, userName, account, accounts, home, trash, sessionEmail, sessionToken, lockScreen, patchState, persist, notify, queryClient, mirroredApps, addMirroredApps, removeMirroredApp, localMacApps, canLaunchLocalApps, hostPlatform, launchingMirroredIds, runningMirroredIds, launchMirroredApp, revealMirroredApp, messagesBridge, sendIMessage, standalone, mailBridge, spotifyBridge, sendMail],
   );
 
   // ---- window management ----
@@ -3896,6 +4078,7 @@ function DockIcon({
       )}
       <button
         type="button"
+        data-dock-app={app}
         aria-label={appMeta(app).name}
         onClick={() => {
           if (!running) {
@@ -4039,7 +4222,7 @@ function Spotlight({
                 <button key={a.id} type="button" onClick={() => pick(i)} onMouseEnter={() => setIndex(i)} className={rowClass(i)}>
                   <MirroredIcon app={a} size={30} />
                   <span className="flex-1">{a.name}</span>
-                  <span className="text-[11px] opacity-60">From your Mac</span>
+                  <span className="text-[11px] opacity-60">{os.launchingMirroredIds.has(a.id) ? "Opening…" : os.runningMirroredIds.has(a.id) ? "Running" : `From ${mirroredHostLabel(os.hostPlatform)}`}</span>
                 </button>
               );
             })}
@@ -4078,6 +4261,7 @@ function Launchpad({
   os: OS;
 }) {
   const [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<{ app: MirroredApp; x: number; y: number } | null>(null);
   // The apps screen reflects the apps actually installed on this
   // device, straight from the registry — nothing shown that does not
   // exist here, nothing installed that is missing.
@@ -4153,11 +4337,28 @@ function Launchpad({
                     os.openMirroredApp(tile.app);
                     onClose();
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu({ app: tile.app, x: e.clientX, y: e.clientY });
+                  }}
                   className="flex flex-col items-center gap-2.5 text-white transition duration-150 hover:scale-[1.06] active:scale-95"
                 >
-                  <MirroredIcon app={tile.app} size={76} />
+                  <span className={os.launchingMirroredIds.has(tile.app.id) ? "mac-dock-bounce" : ""}>
+                    <MirroredIcon app={tile.app} size={76} />
+                  </span>
                   <span className="text-[13px] font-medium [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">{tile.app.name}</span>
-                  <span className="-mt-2 text-[10.5px] text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">From your Mac</span>
+                  <span className="-mt-2 text-[10.5px] text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.75)]">
+                    {os.launchingMirroredIds.has(tile.app.id)
+                      ? "Opening…"
+                      : os.runningMirroredIds.has(tile.app.id)
+                        ? "Running"
+                        : `From ${mirroredHostLabel(os.hostPlatform)}`}
+                  </span>
+                  <span
+                    aria-hidden
+                    className={`-mt-1.5 h-[5px] w-[5px] rounded-full ${os.runningMirroredIds.has(tile.app.id) ? "bg-white shadow-[0_1px_3px_rgba(0,0,0,0.8)]" : "bg-transparent"}`}
+                  />
                 </button>
                 <button
                   type="button"
@@ -4179,6 +4380,25 @@ function Launchpad({
           <p className="text-center text-white/80">No applications found</p>
         )}
       </div>
+      {menu && (
+        <MirroredContextMenu
+          app={menu.app}
+          x={menu.x}
+          y={menu.y}
+          canLaunch={os.canLaunchLocalApps}
+          hostPlatform={os.hostPlatform}
+          onOpen={() => {
+            os.openMirroredApp(menu.app);
+            onClose();
+          }}
+          onReveal={() => void os.revealMirroredApp(menu.app)}
+          onRemove={() => {
+            os.removeMirroredApp(menu.app.id);
+            os.notify("Applications", `Removed ${menu.app.name} from Launchpad.`);
+          }}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -4188,51 +4408,69 @@ function Launchpad({
 function MirroredAppWindow({ os, win, close }: AppProps) {
   const app = os.mirroredApps.find((a) => a.id === win.payloadPath);
   const [launchState, setLaunchState] = useState<"idle" | "working" | "done" | "failed">("idle");
+  const [launchError, setLaunchError] = useState("");
   if (!app) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-[13px] text-[var(--win-text)]">
-        <p className="text-[16px] font-semibold">This mirrored app was removed</p>
+        <p className="text-[16px] font-semibold">This local app was removed</p>
         <p className="text-[var(--win-dim)]">Add it again from Launchpad or Finder Applications.</p>
       </div>
     );
   }
+  const host = mirroredHostLabel(os.hostPlatform);
+  const running = os.runningMirroredIds.has(app.id);
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 overflow-y-auto p-8 text-center text-[13px] text-[var(--win-text)]">
       <MirroredIcon app={app} size={96} />
       <h2 className="text-[22px] font-bold leading-tight">{app.name}</h2>
       <p className="max-w-md leading-relaxed text-[var(--win-dim)]">
-        {app.name} is mirrored from your real Mac
-        {app.path ? ` (${app.path})` : ""}. Native Mac apps can't run inside
-        this browser desktop, so Mac-and-chOS keeps it here in Launchpad,
-        Applications, Spotlight, and the Dock to match your Mac.
+        {app.name} is a local app from {host}
+        {app.path ? ` (${app.path})` : ""}. It lives in Launchpad,
+        Applications, and Spotlight — local apps never go in the Dock.
+        {running ? ` It is running on ${host} now.` : ""}
       </p>
-      {os.localMacApps ? (
-        <button
-          type="button"
-          className="mac-btn mac-btn-primary px-4 py-[6px] font-semibold"
-          disabled={launchState === "working"}
-          onClick={async () => {
-            setLaunchState("working");
-            setLaunchState((await os.launchMirroredApp(app)) ? "done" : "failed");
-          }}
-        >
-          {launchState === "working"
-            ? `Opening ${app.name}…`
-            : launchState === "done"
-              ? `${app.name} opened on your Mac`
-              : `Open ${app.name} on my Mac`}
-        </button>
+      {os.canLaunchLocalApps ? (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            className="mac-btn mac-btn-primary px-4 py-[6px] font-semibold"
+            disabled={launchState === "working"}
+            onClick={async () => {
+              setLaunchState("working");
+              setLaunchError("");
+              const result = await os.launchMirroredApp(app);
+              setLaunchState(result.ok ? "done" : "failed");
+              if (!result.ok) setLaunchError(result.error ?? "");
+              else os.notify("Applications", `${app.name} opened on ${host}.`);
+            }}
+          >
+            {launchState === "working"
+              ? `Opening ${app.name}…`
+              : launchState === "done"
+                ? `${app.name} opened on ${host}`
+                : `Open ${app.name} on ${host}`}
+          </button>
+          <button
+            type="button"
+            className="mac-btn px-3.5 py-[6px] font-medium"
+            onClick={() => void os.revealMirroredApp(app)}
+          >
+            {os.hostPlatform === "win32" ? "Show in Explorer" : "Show in Finder"}
+          </button>
+        </div>
       ) : (
         <p className="max-w-md leading-relaxed text-[var(--win-dim)]">
-          To actually use {app.name}, open it on your Mac — or run the
-          standalone Mac-and-chOS on your Mac, where mirrored apps can launch
-          the real app and sync automatically.
+          {app.name} opens from the standalone Mac-and-chOS app on your
+          computer — clicking it there launches the real app. In this
+          Muse space it can't launch, because a browser space can't reach
+          your computer's apps.
         </p>
       )}
       {launchState === "failed" && (
-        <p role="status" className="text-[#ff453a]">
-          The local Mac-and-chOS server couldn't open {app.name}. Open it from
-          your Mac's Dock or Applications folder.
+        <p role="status" className="max-w-md text-[#ff453a]">
+          {launchError ||
+            `The local Mac-and-chOS server couldn't open ${app.name}.`}{" "}
+          Try again, or open it directly on {host}.
         </p>
       )}
       <button
@@ -4240,11 +4478,11 @@ function MirroredAppWindow({ os, win, close }: AppProps) {
         className="mac-btn px-3.5 py-[5px] font-medium text-[#ff453a]"
         onClick={() => {
           os.removeMirroredApp(app.id);
-          os.notify("Applications", `Removed ${app.name} from Mac-and-chOS.`);
+          os.notify("Applications", `Removed ${app.name} from Launchpad.`);
           close();
         }}
       >
-        Remove from Mac-and-chOS
+        Remove from Launchpad
       </button>
     </div>
   );

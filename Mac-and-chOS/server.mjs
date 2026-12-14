@@ -33,7 +33,12 @@
 //                                           (hash only) for owner gating
 //   GET  /api/spotify-library               Brian's bundled library, owner
 //                                           account only (personal/ in ZIP)
-//   GET  /api/app-icon?path=<app>           real app icon PNG (.icns via sips
+//   POST /api/reveal-app {name,path}        show a local app in Finder/Explorer
+//   GET  /api/running-apps                  names of running local apps
+//   POST /api/fetch-page {url,method,body}  Safari page proxy (server-side
+//                                           fetch; browser fetch is CORS-blocked)
+//   GET  /api/web-search?q=                 Safari address-bar search results
+//   GET  /api/app-icon?path=<app>           real app icon PNG (QuickLook/.icns
 //                                           on a Mac, shortcut icon on Windows)
 //   GET  /api/messages-history              real iMessage history (chat.db)
 //   GET  /api/mail-history                  real Mail history (AppleScript)
@@ -50,12 +55,12 @@
 // sending is used — that prompt is expected.
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join, normalize } from "node:path";
+import { basename, delimiter, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -101,7 +106,7 @@ async function scanApps() {
     if (!clean || seen.has(clean.toLowerCase())) return;
     if (skipUninstallers && /uninstall/i.test(clean)) return;
     seen.add(clean.toLowerCase());
-    apps.push({ name: clean, path });
+    apps.push({ name: clean, path, icon: `./api/app-icon?path=${encodeURIComponent(path)}` });
   };
   const walk = async (folder, depth) => {
     let entries;
@@ -220,6 +225,58 @@ async function handleLaunch(req, res) {
     return json(res, 500, { ok: false, error: result.stderr.trim() || `Couldn't launch ${match.name}.` });
   }
   return json(res, 200, { ok: true, launched: match.name });
+}
+
+async function handleRevealApp(req, res) {
+  if (!IS_MAC && !IS_WIN && !process.env.MAC_AND_CHOS_APPS_DIRS) {
+    return json(res, 501, { ok: false, error: "Showing real apps in Finder/Explorer only works in the standalone app on a Mac or Windows PC." });
+  }
+  const body = await readBody(req).catch(() => null);
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const path = typeof body?.path === "string" ? body.path.trim() : "";
+  const apps = await scanApps();
+  const match = apps.find(
+    (a) => a.name.toLowerCase() === name.toLowerCase() && (!path || a.path === path),
+  );
+  if (!match) {
+    return json(res, 404, { ok: false, error: `"${name}" was not found on this computer.` });
+  }
+  if (!IS_MAC && !IS_WIN) {
+    return json(res, 200, { ok: true, revealed: match.name, testMode: true });
+  }
+  const result = IS_WIN
+    ? await run("explorer.exe", [`/select,${match.path}`], 15000)
+    : await run("/usr/bin/open", ["-R", match.path], 15000);
+  // explorer.exe exits nonzero even on success; only Mac failure counts.
+  if (IS_MAC && !result.ok) {
+    return json(res, 500, { ok: false, error: result.stderr.trim() || `Couldn't show ${match.name} in Finder.` });
+  }
+  return json(res, 200, { ok: true, revealed: match.name });
+}
+
+async function handleRunningApps(res) {
+  if (IS_MAC) {
+    const r = await run(
+      "/usr/bin/osascript",
+      ["-e", 'tell application "System Events" to get name of every application process whose background only is false'],
+      15000,
+    );
+    const names = r.ok
+      ? r.stdout.split(",").map((n) => n.trim()).filter(Boolean)
+      : [];
+    return json(res, 200, { names });
+  }
+  if (IS_WIN) {
+    const r = await powershell(
+      "Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.ProcessName; $_.MainWindowTitle }",
+      15000,
+    );
+    const names = r.ok
+      ? r.stdout.split(/\r?\n/).map((n) => n.trim()).filter(Boolean)
+      : [];
+    return json(res, 200, { names });
+  }
+  return json(res, 200, { names: [] });
 }
 
 async function handleSendIMessage(req, res) {
@@ -612,33 +669,70 @@ async function handleSpotifyLibrary(req, res) {
 }
 
 // ---- Real app icons (Launchpad logos) ----
+// Every local app gets its real logo. Mac: QuickLook thumbnail of the
+// .app bundle first (qlmanage renders the true icon even for modern
+// asset-catalog apps that ship no .icns — the old .icns-only path left
+// those as letter tiles), then the bundle .icns via sips, then a PNG
+// in Resources. Windows: resolve the Start Menu shortcut to its target
+// (and its declared icon location) before extracting, so the logo is
+// the app's, not a generic shortcut glyph. Results are cached on disk
+// keyed by path + bundle mtime, so an updated app re-extracts.
 async function handleAppIcon(url, res) {
   const path = url.searchParams.get("path") ?? "";
   const apps = await scanApps();
   const match = apps.find((a) => a.path === path);
   if (!match) { res.writeHead(404); return res.end("Unknown app"); }
+  const cacheDir = join(tmpdir(), "mac-and-chos-icons");
+  await mkdir(cacheDir, { recursive: true }).catch(() => {});
+  let mtime = 0;
+  try { mtime = Math.round((await stat(match.path)).mtimeMs); } catch { /* keep 0 */ }
+  const cacheFile = join(
+    cacheDir,
+    `${createHash("sha256").update(`${match.path}|${mtime}`).digest("hex")}.png`,
+  );
+  const servePng = async (file) => {
+    const data = await readFile(file);
+    res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+    return res.end(data);
+  };
+  if (existsSync(cacheFile)) {
+    try { return await servePng(cacheFile); } catch { /* re-extract below */ }
+  }
   if (IS_WIN) {
-    const cacheDir = join(tmpdir(), "mac-and-chos-icons");
-    await mkdir(cacheDir, { recursive: true }).catch(() => {});
-    const cacheFile = join(cacheDir, `${createHash("sha256").update(match.path).digest("hex")}.png`);
-    const serveCached = async () => {
-      const data = await readFile(cacheFile);
-      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
-      return res.end(data);
-    };
-    if (existsSync(cacheFile)) return serveCached();
     const script = [
       "Add-Type -AssemblyName System.Drawing;",
-      "$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:MAC_AND_CHOS_ICON_PATH);",
+      "$target = $env:MAC_AND_CHOS_ICON_PATH;",
+      "try {",
+      "  $shell = New-Object -ComObject WScript.Shell;",
+      "  $lnk = $shell.CreateShortcut($env:MAC_AND_CHOS_ICON_PATH);",
+      "  if ($lnk.IconLocation) { $loc = ($lnk.IconLocation -split ',')[0].Trim(); if ($loc -and (Test-Path $loc)) { $target = $loc } }",
+      "  elseif ($lnk.TargetPath -and (Test-Path $lnk.TargetPath)) { $target = $lnk.TargetPath }",
+      "} catch {}",
+      "$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($target);",
+      "if (-not $icon) { $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:MAC_AND_CHOS_ICON_PATH) }",
       "if ($icon) { $bmp = $icon.ToBitmap(); $bmp.Save($env:MAC_AND_CHOS_ICON_OUT, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); $icon.Dispose() }",
     ].join(" ");
     const r = await powershell(script, 30000, {
       MAC_AND_CHOS_ICON_PATH: match.path,
       MAC_AND_CHOS_ICON_OUT: cacheFile,
     });
-    if (r.ok && existsSync(cacheFile)) return serveCached();
+    if (r.ok && existsSync(cacheFile)) return servePng(cacheFile);
     res.writeHead(404);
     return res.end("No icon");
+  }
+  if (IS_MAC) {
+    // QuickLook renders the bundle's real icon (asset catalog included)
+    // to <App>.app.png in the output folder.
+    const ql = await run(
+      "/usr/bin/qlmanage",
+      ["-t", "-s", "256", "-o", cacheDir, match.path],
+      30000,
+    );
+    const qlOut = join(cacheDir, `${basename(match.path)}.png`);
+    if (ql.ok && existsSync(qlOut)) {
+      try { await rename(qlOut, cacheFile); } catch { /* serve in place */ }
+      return servePng(existsSync(cacheFile) ? cacheFile : qlOut);
+    }
   }
   const resources = join(match.path, "Contents", "Resources");
   let names = [];
@@ -658,16 +752,7 @@ async function handleAppIcon(url, res) {
     }
   }
   const pngName = names.find((n) => n.toLowerCase().endsWith(".png"));
-  const servePng = async (file) => {
-    const data = await readFile(file);
-    res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
-    return res.end(data);
-  };
   if (iconName && IS_MAC) {
-    const cacheDir = join(tmpdir(), "mac-and-chos-icons");
-    await mkdir(cacheDir, { recursive: true }).catch(() => {});
-    const cacheFile = join(cacheDir, `${createHash("sha256").update(match.path).digest("hex")}.png`);
-    if (existsSync(cacheFile)) return servePng(cacheFile);
     const r = await run("/usr/bin/sips", ["-s", "format", "png", "-Z", "256", join(resources, iconName), "--out", cacheFile], 30000);
     if (r.ok && existsSync(cacheFile)) return servePng(cacheFile);
   }
@@ -678,6 +763,319 @@ async function handleAppIcon(url, res) {
   }
   res.writeHead(404);
   return res.end("No icon");
+}
+
+
+// ---- Safari page proxy + search ----
+// The desktop's Safari fetches pages through this local server instead
+// of from the browser: browser fetches are CORS-blocked by nearly
+// every site, which is why Safari "didn't work" in the standalone ZIP.
+// Same contract as the Muse space's fetchPage action.
+function isPrivateHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal"))
+    return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+  }
+  if (h === "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd"))
+    return true;
+  return false;
+}
+
+const NAV_INTERCEPTOR = `<script>
+(function(){
+  function abs(href){ try { return new URL(href, document.baseURI).href; } catch(e){ return null; } }
+  document.addEventListener('click', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if(!a) return;
+    var href = a.getAttribute('href') || '';
+    if(!href || href.charAt(0) === '#' || /^(javascript|mailto|tel):/i.test(href)) return;
+    var url = abs(href);
+    if(!url || !/^https?:/i.test(url)) return;
+    e.preventDefault(); e.stopPropagation();
+    var newTab = a.target === '_blank' || e.metaKey || e.ctrlKey || e.button === 1;
+    parent.postMessage({ type: 'safari-nav', url: url, newTab: !!newTab }, '*');
+  }, true);
+  document.addEventListener('submit', function(e){
+    var f = e.target;
+    if(!f || !f.action) return;
+    var method = (f.method || 'get').toLowerCase();
+    e.preventDefault(); e.stopPropagation();
+    try {
+      var url = new URL(f.action, document.baseURI);
+      var data = new FormData(f);
+      if(method === 'get'){
+        data.forEach(function(v, k){ if(typeof v === 'string') url.searchParams.set(k, v); });
+        parent.postMessage({ type: 'safari-nav', url: url.href }, '*');
+        return;
+      }
+      if(f.querySelector('input[type="password"]')){
+        parent.postMessage({ type: 'safari-blocked', reason: 'password' }, '*');
+        return;
+      }
+      var body = new URLSearchParams();
+      data.forEach(function(v, k){ if(typeof v === 'string') body.append(k, v); });
+      parent.postMessage({ type: 'safari-form', url: url.href, body: body.toString() }, '*');
+    } catch(err){}
+  }, true);
+  window.addEventListener('message', function(e){
+    var d = e.data || {};
+    if(d.type === 'safari-find' && typeof d.text === 'string' && d.text){
+      var found = false;
+      try { found = window.find(d.text, false, !!d.backwards, true, false, false, false); } catch(err){}
+      parent.postMessage({ type: 'safari-find-result', found: !!found }, '*');
+    }
+    if(d.type === 'safari-zoom' && typeof d.level === 'number'){
+      try { document.documentElement.style.zoom = String(d.level); } catch(err){}
+    }
+  });
+  // JS-heavy pages that render nothing without their APIs: tell Safari
+  // so it can offer the live page instead of a blank white box.
+  window.addEventListener('load', function(){
+    setTimeout(function(){
+      try {
+        var text = (document.body && document.body.innerText || '').trim();
+        if(text.length < 40) parent.postMessage({ type: 'safari-empty' }, '*');
+      } catch(err){}
+    }, 2500);
+  });
+})();
+</script>`;
+
+function prepareHtml(html, finalUrl) {
+  let out = html;
+  // Drop CSP metas (they would block the injected interceptor / assets).
+  out = out.replace(
+    /<meta[^>]+http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi,
+    "",
+  );
+  // Meta-refresh redirects would navigate the frame invisibly; Safari
+  // owns navigation, so drop them (the server already followed real
+  // HTTP redirects).
+  out = out.replace(
+    /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,
+    "",
+  );
+  // Drop any existing <base>; we set our own to the final URL.
+  out = out.replace(/<base[^>]*>/gi, "");
+  const titleMatch = out.match(/<title[^>]*>([^<]*)<\/title>/i);
+  const title = (titleMatch?.[1] ?? "")
+    .replace(/&amp;/g, "&")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  // Favicon: declared icon link, else the conventional /favicon.ico.
+  let favicon = "";
+  const iconMatch = out.match(
+    /<link[^>]+rel\s*=\s*["'][^"']*icon[^"']*["'][^>]*>/i,
+  );
+  const hrefMatch = iconMatch?.[0].match(/href\s*=\s*["']([^"']+)["']/i);
+  try {
+    favicon = new URL(hrefMatch?.[1] ?? "/favicon.ico", finalUrl).href;
+  } catch {
+    favicon = "";
+  }
+  // Lazy-loaded images often keep the real URL in data-src and a
+  // placeholder in src; promote it so images actually show.
+  out = out.replace(
+    /(<img\b[^>]*?)\sdata-(?:src|lazy-src|original)\s*=\s*(["'])([^"']+)\2/gi,
+    (m, pre, _q, src) =>
+      /\ssrc\s*=\s*["']data:/i.test(pre) || !/\ssrc\s*=/i.test(pre)
+        ? `${pre.replace(/\ssrc\s*=\s*["'][^"']*["']/i, "")} src="${src}"`
+        : m,
+  );
+  const inject = `<base href="${finalUrl.replace(/"/g, "%22")}">`;
+  if (/<head[^>]*>/i.test(out)) {
+    out = out.replace(/<head[^>]*>/i, (m) => m + inject);
+  } else {
+    out = inject + out;
+  }
+  if (/<\/body>/i.test(out)) {
+    out = out.replace(/<\/body>/i, NAV_INTERCEPTOR + "</body>");
+  } else {
+    out = out + NAV_INTERCEPTOR;
+  }
+  return { html: out, title, favicon };
+}
+
+
+const safariPageCache = new Map();
+
+async function handleFetchPage(req, res) {
+  const body = await readBody(req).catch(() => null);
+  const url = typeof body?.url === "string" ? body.url : "";
+  const method = body?.method === "POST" ? "POST" : "GET";
+  const formBody = typeof body?.body === "string" ? body.body.slice(0, 20000) : "";
+  const fail = (finalUrl, status, error, contentType = "") =>
+    json(res, 200, { ok: false, finalUrl, title: "", html: "", status, error, favicon: "", contentType });
+  let target;
+  try { target = new URL(url); } catch { return fail(url, 0, "That address doesn't look valid."); }
+  if (target.protocol !== "http:" && target.protocol !== "https:")
+    return fail(url, 0, "Only http and https pages can load here.");
+  if (isPrivateHost(target.hostname))
+    return fail(url, 0, "Local network addresses can't load here.");
+  const cacheKey = `${method} ${target.href} ${formBody}`;
+  const cached = safariPageCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 60000) return json(res, 200, cached.value);
+  try {
+    const fetchWithUa = async (ua) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      try {
+        return await fetch(target.href, {
+          method,
+          body: method === "POST" ? formBody : undefined,
+          redirect: "follow",
+          signal: controller.signal,
+          headers: {
+            "User-Agent": ua,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+          },
+        });
+      } finally { clearTimeout(timer); }
+    };
+    let r = await fetchWithUa("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15");
+    if (r.status === 403 || r.status === 429) {
+      const retry = await fetchWithUa("Mozilla/5.0 (compatible; MuseMacSafari/1.0)").catch(() => null);
+      if (retry && retry.status < 400) r = retry;
+    }
+    const finalUrl = r.url || target.href;
+    let finalHost = "";
+    try { finalHost = new URL(finalUrl).hostname; } catch { /* keep */ }
+    if (isPrivateHost(finalHost))
+      return fail(finalUrl, r.status, "That page redirected to a local address.");
+    const contentType = (r.headers.get("content-type") ?? "").split(";")[0].trim();
+    if (!/text\/html|application\/xhtml/i.test(contentType)) {
+      return fail(finalUrl, r.status,
+        contentType ? `This is a ${contentType} file, not a web page.` : "This address didn't return a web page.",
+        contentType || "application/octet-stream");
+    }
+    const buf = await r.arrayBuffer();
+    const charset = r.headers.get("content-type")?.match(/charset=([\w-]+)/i)?.[1] ?? "utf-8";
+    let text;
+    try { text = new TextDecoder(charset).decode(buf); }
+    catch { text = new TextDecoder("utf-8").decode(buf); }
+    if (text.length > 3000000) text = text.slice(0, 3000000);
+    if (r.status === 403 || r.status === 429 ||
+        /robot policy|are you a robot|unusual traffic|verify you are human/i.test(text.slice(0, 6000)))
+      return fail(finalUrl, r.status, "This site blocked the in-browser fetch with a bot check.", contentType);
+    if (text.trim().length < 100)
+      return fail(finalUrl, r.status, "The site returned an empty page — it likely blocks other browsers from showing it.", contentType);
+    if (!r.ok && text.length < 200)
+      return fail(finalUrl, r.status, `The site answered with an error (${r.status}).`, contentType);
+    const prepared = prepareHtml(text, finalUrl);
+    const value = { ok: true, finalUrl, title: prepared.title, html: prepared.html, status: r.status, error: "", favicon: prepared.favicon, contentType };
+    if (method === "GET") {
+      safariPageCache.set(cacheKey, { at: Date.now(), value });
+      if (safariPageCache.size > 40) safariPageCache.delete(safariPageCache.keys().next().value);
+    }
+    return json(res, 200, value);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return fail(target.href, 0, /abort/i.test(msg) ? "The page took too long to load." : "Safari couldn't reach that site.");
+  }
+}
+
+async function handleWebSearch(url, res) {
+  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 300);
+  if (!q) return json(res, 200, { results: [] });
+  const strip = (h) =>
+    String(h ?? "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/\s+/g, " ")
+      .trim();
+  const fetchHtml = async (target) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const r = await fetch(target, {
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+          Accept: "text/html",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+      });
+      if (!r.ok) return "";
+      return await r.text();
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  // Bing first: DuckDuckGo bot-blocks server fetches (202 challenge).
+  const bing = await fetchHtml(
+    `https://www.bing.com/search?q=${encodeURIComponent(q)}&count=15`,
+  );
+  const results = [];
+  if (bing) {
+    const blocks = bing.split(/<li class="b_algo"/).slice(1);
+    for (const block of blocks) {
+      if (results.length >= 15) break;
+      const link = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+      if (!link) continue;
+      let href = link[1].replace(/&amp;/g, "&");
+      try {
+        const u = new URL(href, "https://www.bing.com");
+        const encoded = u.searchParams.get("u");
+        if (encoded && encoded.startsWith("a1")) {
+          href = Buffer.from(
+            encoded.slice(2).replace(/-/g, "+").replace(/_/g, "/"),
+            "base64",
+          ).toString("utf8");
+        } else {
+          href = u.href;
+        }
+      } catch { /* keep */ }
+      if (!/^https?:/i.test(href)) continue;
+      const snippet =
+        block.match(/<p[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? "";
+      let source = "";
+      try { source = new URL(href).hostname; } catch { /* keep */ }
+      results.push({
+        title: strip(link[2]) || href,
+        url: href,
+        source,
+        snippet: strip(snippet).slice(0, 400),
+      });
+    }
+  }
+  if (results.length === 0) {
+    const ddg = await fetchHtml(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+    );
+    const re =
+      /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while (ddg && (m = re.exec(ddg)) !== null && results.length < 15) {
+      let link = m[1].replace(/&amp;/g, "&");
+      try {
+        const u = new URL(link, "https://html.duckduckgo.com");
+        link = u.searchParams.get("uddg") ?? u.href;
+      } catch { /* keep */ }
+      if (!/^https?:/i.test(link)) continue;
+      let source = "";
+      try { source = new URL(link).hostname; } catch { /* keep */ }
+      results.push({ title: strip(m[2]) || link, url: link, source, snippet: "" });
+    }
+  }
+  return json(res, 200, { results });
 }
 
 // ---- Real Messages / Mail history (received + sent outside) ----
@@ -1066,6 +1464,10 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { available: IS_MAC, app: "Mail" });
     }
     if (req.method === "POST" && path === "/launch-app") return await handleLaunch(req, res);
+    if (req.method === "POST" && path === "/api/reveal-app") return await handleRevealApp(req, res);
+    if (req.method === "GET" && path === "/api/running-apps") return await handleRunningApps(res);
+    if (req.method === "POST" && path === "/api/fetch-page") return await handleFetchPage(req, res);
+    if (req.method === "GET" && path === "/api/web-search") return await handleWebSearch(url, res);
     if (req.method === "POST" && path === "/send-imessage") return await handleSendIMessage(req, res);
     if (req.method === "POST" && path === "/send-mail") return await handleSendMail(req, res);
     if (req.method === "GET" && path === "/api/bluetooth-devices") return json(res, 200, await bluetoothState());

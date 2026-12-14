@@ -924,9 +924,23 @@ export const api = {
     return { path };
   },
   async webSearch(args: { query: string }) {
-    // Standalone: no server search tool. Try DuckDuckGo's HTML results
-    // directly; if the browser blocks the cross-origin read, Safari shows
-    // its search-error state instead of native results.
+    // Standalone: the local server runs the search (browser fetches to
+    // search engines are CORS/bot-blocked). Fall back to a direct
+    // DuckDuckGo read only if the local endpoint is unavailable.
+    try {
+      const local = await fetch(
+        `./api/web-search?q=${encodeURIComponent(args.query)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (local.ok) {
+        const data = (await local.json()) as {
+          results?: Array<{ title: string; url: string; source: string; snippet: string }>;
+        };
+        if (data.results && data.results.length > 0) return { results: data.results };
+      }
+    } catch {
+      /* fall through to direct fetch */
+    }
     const res = await fetch(
       `https://html.duckduckgo.com/html/?q=${encodeURIComponent(args.query)}`,
       { headers: { Accept: "text/html" } },
@@ -960,7 +974,27 @@ export const api = {
     if (results.length === 0) throw new Error("search");
     return { results };
   },
-  async fetchPage(args: { url: string }) {
+  async fetchPage(args: { url: string; method?: string; body?: string }) {
+    // Standalone: fetch through the local server proxy. A direct
+    // browser fetch is CORS-blocked by nearly every site — that was
+    // why Safari didn't work in the ZIP.
+    try {
+      const local = await fetch("./api/fetch-page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          url: args.url,
+          method: args.method ?? "GET",
+          body: args.body ?? "",
+        }),
+      });
+      if (local.ok) {
+        const data = await local.json();
+        if (data && typeof data.ok === "boolean") return data;
+      }
+    } catch {
+      /* fall through to direct fetch */
+    }
     let target: URL;
     try {
       target = new URL(args.url);

@@ -35,6 +35,8 @@ INSTALLED_APPS,
 MIRRORED_COLORS,
 MIRRORED_SYMBOLS,
 MirroredIcon,
+MirroredContextMenu,
+mirroredHostLabel,
 downloadSyncScript,
 makeMirroredApp,
 parseAppsImport,
@@ -48,6 +50,7 @@ parentOf,
 prettyPath,
 uniquePath,
 type AppProps,
+type MirroredApp,
 type OS,
 type VFile,
 } from "./os";
@@ -115,7 +118,7 @@ export function MirroredAppsControls({
       const added = os.addMirroredApps(list, "import");
       setMessage(
         added > 0
-          ? `Mirrored ${added} app${added === 1 ? "" : "s"} from your Mac. They are in Launchpad, Applications, Spotlight, and the Dock.`
+          ? `Mirrored ${added} app${added === 1 ? "" : "s"} from your Mac. They are in Launchpad, Applications, and Spotlight — not the Dock.`
           : "Those apps are already here — nothing new to mirror.",
       );
       os.notify("Applications", added > 0 ? `${added} apps mirrored from your Mac.` : "No new apps to mirror.");
@@ -188,7 +191,7 @@ export function MirroredAppsControls({
             const added = os.addMirroredApps([{ name: clean, color, symbol }], "manual");
             setMessage(
               added > 0
-                ? `“${clean}” is now in Launchpad, Applications, Spotlight, and the Dock.`
+                ? `“${clean}” is now in Launchpad, Applications, and Spotlight — not the Dock.`
                 : `“${clean}” is already here.`,
             );
             if (added > 0) setName("");
@@ -263,6 +266,7 @@ export function FinderApp({ os, win }: AppProps) {
   const [view, setView] = useState<"grid" | "list">("grid");
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [mirroredMenu, setMirroredMenu] = useState<{ app: MirroredApp; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
 
@@ -484,13 +488,26 @@ export function FinderApp({ os, win }: AppProps) {
                   <button
                     key={a.id}
                     type="button"
+                    aria-label={`Open ${a.name}`}
                     onDoubleClick={() => os.openMirroredApp(a)}
                     onClick={() => setSelected(a.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSelected(a.id);
+                      setMirroredMenu({ app: a, x: e.clientX, y: e.clientY });
+                    }}
                     className={`flex flex-col items-center gap-1.5 rounded-lg p-2 ${selected === a.id ? "bg-black/10 dark:bg-white/12" : ""}`}
                   >
                     <MirroredIcon app={a} size={52} />
                     <span className="text-center leading-tight">{a.name}</span>
-                    <span className="text-[10px] leading-tight text-[var(--win-dim)]">From your Mac</span>
+                    <span className="text-[10px] leading-tight text-[var(--win-dim)]">
+                      {os.launchingMirroredIds.has(a.id)
+                        ? "Opening…"
+                        : os.runningMirroredIds.has(a.id)
+                          ? "Running"
+                          : `From ${mirroredHostLabel(os.hostPlatform)}`}
+                    </span>
                   </button>
                 ))}
             </div>
@@ -652,6 +669,22 @@ className="flex cursor-default flex-col items-center gap-1.5 rounded-lg p-2"
             />
           )}
         </div>
+      )}
+      {mirroredMenu && (
+        <MirroredContextMenu
+          app={mirroredMenu.app}
+          x={mirroredMenu.x}
+          y={mirroredMenu.y}
+          canLaunch={os.canLaunchLocalApps}
+          hostPlatform={os.hostPlatform}
+          onOpen={() => os.openMirroredApp(mirroredMenu.app)}
+          onReveal={() => void os.revealMirroredApp(mirroredMenu.app)}
+          onRemove={() => {
+            os.removeMirroredApp(mirroredMenu.app.id);
+            os.notify("Applications", `Removed ${mirroredMenu.app.name} from Launchpad.`);
+          }}
+          onClose={() => setMirroredMenu(null)}
+        />
       )}
     </div>
   );

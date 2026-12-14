@@ -29,14 +29,8 @@ TrendingUp,
 Wind,
 } from "lucide-react";
 import { MapViewer } from "./shims";
-// Fairbanks map art: the per-app ZIP includes the real image. This
-// GitHub copy is text-only, so it uses a muted stand-in.
-const fairbanksMap =
-  "data:image/svg+xml," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700"><rect width="900" height="700" fill="#dfe8d8"/><path d="M0 480 Q300 400 520 470 T900 430" fill="none" stroke="#7fa3b8" stroke-width="46"/><path d="M120 700 L420 120 L900 260" fill="none" stroke="#c9b18c" stroke-width="18"/><circle cx="450" cy="350" r="16" fill="#b5654a"/><text x="450" y="320" font-family="sans-serif" font-size="34" text-anchor="middle" fill="#334155">Fairbanks</text></svg>`,
-  );
-import { AppIcon, INSTALLED_APPS, MirroredIcon, type AppId, type AppProps } from "./os";
+import fairbanksMap from "./assets/fairbanks-map.png";
+import { AppIcon, INSTALLED_APPS, MirroredContextMenu, MirroredIcon, mirroredHostLabel, type AppId, type AppProps, type MirroredApp } from "./os";
 import {
 EmptyState,
 SearchBox,
@@ -2035,6 +2029,7 @@ export function BooksApp({ os }: AppProps) {
 // ---------- App Store ----------
 
 export function AppStoreApp({ os }: AppProps) {
+  const [mirroredMenu, setMirroredMenu] = useState<{ app: MirroredApp; x: number; y: number } | null>(null);
   const [view, setView] = useState<"discover" | "search" | "installed">("discover");
   const [featured, setFeatured] = useState<CatalogItem[]>([]);
   const [query, setQuery] = useState("");
@@ -2111,11 +2106,24 @@ export function AppStoreApp({ os }: AppProps) {
                 </div>
               ))}
               {os.mirroredApps.map((a) => (
-                <div key={a.id} className="flex items-center gap-3.5 border-b border-[var(--win-border)] py-3">
+                <div
+                  key={a.id}
+                  className="flex items-center gap-3.5 border-b border-[var(--win-border)] py-3"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMirroredMenu({ app: a, x: e.clientX, y: e.clientY });
+                  }}
+                >
                   <MirroredIcon app={a} size={52} />
                   <p className="min-w-0 flex-1">
                     <span className="block truncate font-semibold">{a.name}</span>
-                    <span className="block text-[12px] text-[var(--win-dim)]">From your Mac</span>
+                    <span className="block text-[12px] text-[var(--win-dim)]">
+                      {os.launchingMirroredIds.has(a.id)
+                        ? "Opening…"
+                        : os.runningMirroredIds.has(a.id)
+                          ? "Running"
+                          : `From ${mirroredHostLabel(os.hostPlatform)}`}
+                    </span>
                   </p>
                   <button
                     type="button"
@@ -2123,7 +2131,7 @@ export function AppStoreApp({ os }: AppProps) {
                     onClick={() => os.openMirroredApp(a)}
                     className="shrink-0 rounded-full bg-black/8 px-4 py-1 font-bold text-[#147ce5] hover:bg-black/14 dark:bg-white/12 dark:hover:bg-white/20"
                   >
-                    OPEN
+                    {os.launchingMirroredIds.has(a.id) ? "OPENING…" : "OPEN"}
                   </button>
                 </div>
               ))}
@@ -2169,6 +2177,22 @@ export function AppStoreApp({ os }: AppProps) {
           </>
         )}
       </div>
+      {mirroredMenu && (
+        <MirroredContextMenu
+          app={mirroredMenu.app}
+          x={mirroredMenu.x}
+          y={mirroredMenu.y}
+          canLaunch={os.canLaunchLocalApps}
+          hostPlatform={os.hostPlatform}
+          onOpen={() => os.openMirroredApp(mirroredMenu.app)}
+          onReveal={() => void os.revealMirroredApp(mirroredMenu.app)}
+          onRemove={() => {
+            os.removeMirroredApp(mirroredMenu.app.id);
+            os.notify("Applications", `Removed ${mirroredMenu.app.name} from Launchpad.`);
+          }}
+          onClose={() => setMirroredMenu(null)}
+        />
+      )}
     </div>
   );
 }

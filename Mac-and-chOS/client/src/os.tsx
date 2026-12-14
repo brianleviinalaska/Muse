@@ -1,13 +1,7 @@
 // Shared OS layer: types, app registry, wallpapers, helpers, and app icons.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-// Golden Gate wallpaper: the per-app ZIP includes the real photo. This
-// GitHub copy is text-only, so it uses a muted gradient stand-in.
-const goldenGateArt =
-  "data:image/svg+xml," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d8b84"/><stop offset="0.55" stop-color="#c9b18c"/><stop offset="1" stop-color="#44584c"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><rect y="640" width="1600" height="360" fill="#3f545c"/><path d="M0 620 Q400 520 800 600 T1600 580" fill="none" stroke="#b5654a" stroke-width="26"/><rect x="380" y="360" width="34" height="330" fill="#b5654a"/><rect x="1180" y="360" width="34" height="330" fill="#b5654a"/></svg>`,
-  );
+import goldenGateArt from "./assets/golden-gate.jpg";
 import { CalendarDays, Clock3, NotebookPen } from "lucide-react";
 
 export const HOME = "/Users/brian";
@@ -279,7 +273,10 @@ export function MirroredIcon({
   app: MirroredApp;
   size?: number;
 }) {
-  const [failed, setFailed] = useState(false);
+  // Remember which URL failed, not just that one did: when a rescan
+  // supplies a real icon/path for an app that previously fell back to
+  // the letter tile, the new URL must get its own chance to load.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   // Real logo first: the icon URL from the standalone scan, or derived
   // from the app path via the standalone server's icon endpoint
   // (./api/app-icon?path=… — it extracts the .app's real .icns to PNG
@@ -294,7 +291,7 @@ export function MirroredIcon({
       ? `./api/app-icon?path=${encodeURIComponent(app.path)}`
       : undefined;
   const iconSrc = app.icon ?? derived;
-  if (iconSrc && !failed) {
+  if (iconSrc && failedSrc !== iconSrc) {
     return (
       <img
         aria-hidden
@@ -303,7 +300,7 @@ export function MirroredIcon({
         width={size}
         height={size}
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={() => setFailedSrc(iconSrc)}
         className="shrink-0 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
         style={{ width: size, height: size }}
       />
@@ -325,6 +322,110 @@ export function MirroredIcon({
     >
       {label}
     </span>
+  );
+}
+
+export const mirroredHostLabel = (platform: string) =>
+  platform === "win32"
+    ? "your PC"
+    : platform === "darwin"
+      ? "your Mac"
+      : "your computer";
+
+export const mirroredRevealLabel = (platform: string) =>
+  platform === "win32" ? "Show in Explorer" : "Show in Finder";
+
+/** Right-click menu for a local (mirrored) app: Open, reveal in the
+ *  real Finder/Explorer when the standalone bridge is present, and
+ *  Remove from Launchpad. Used by Launchpad, Finder Applications, and
+ *  App Store so every local-app surface behaves the same. */
+export function MirroredContextMenu({
+  app,
+  x,
+  y,
+  canLaunch,
+  hostPlatform,
+  onOpen,
+  onReveal,
+  onRemove,
+  onClose,
+}: {
+  app: MirroredApp;
+  x: number;
+  y: number;
+  canLaunch: boolean;
+  hostPlatform: string;
+  onOpen: () => void;
+  onReveal: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const dismiss = () => onClose();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", key);
+    };
+  }, [onClose]);
+  const item =
+    "block w-full px-3.5 py-[5px] text-left text-[13px] hover:bg-[var(--accent,#0a84ff)] hover:text-white";
+  return (
+    <div
+      role="menu"
+      aria-label={`${app.name} options`}
+      className="mac-menu fixed z-[400] min-w-[210px] py-1.5"
+      style={{
+        left: Math.min(x, Math.max(8, window.innerWidth - 230)),
+        top: Math.min(y, Math.max(8, window.innerHeight - 170)),
+      }}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className={item}
+        onClick={() => {
+          onClose();
+          onOpen();
+        }}
+      >
+        {canLaunch
+          ? `Open on ${mirroredHostLabel(hostPlatform)}`
+          : `Open ${app.name}`}
+      </button>
+      {canLaunch && (
+        <button
+          type="button"
+          role="menuitem"
+          className={item}
+          onClick={() => {
+            onClose();
+            onReveal();
+          }}
+        >
+          {mirroredRevealLabel(hostPlatform)}
+        </button>
+      )}
+      <div aria-hidden className="mx-3 my-1 h-px bg-current opacity-15" />
+      <button
+        type="button"
+        role="menuitem"
+        className={`${item} text-[#ff453a]`}
+        onClick={() => {
+          onClose();
+          onRemove();
+        }}
+      >
+        Remove from Launchpad
+      </button>
+    </div>
   );
 }
 
@@ -414,7 +515,16 @@ export interface OS {
   removeMirroredApp: (id: string) => void;
   openMirroredApp: (app: MirroredApp) => void;
   localMacApps: boolean;
-  launchMirroredApp: (app: MirroredApp) => Promise<boolean>;
+  // Standalone bridge present (local server on Brian's own computer):
+  // local apps actually launch there. False in the Muse space.
+  canLaunchLocalApps: boolean;
+  hostPlatform: string;
+  launchingMirroredIds: Set<string>;
+  runningMirroredIds: Set<string>;
+  launchMirroredApp: (
+    app: MirroredApp,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  revealMirroredApp: (app: MirroredApp) => Promise<void>;
   // Standalone mode only: the local server on Brian's Mac can hand a
   // message to the real Messages app (AppleScript). False in the Muse
   // space, where Messages is local-only and nothing is sent to anyone.
