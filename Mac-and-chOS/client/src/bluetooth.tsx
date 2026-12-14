@@ -49,6 +49,8 @@ isLocalStandalone,
 onBluetoothChange,
 pairBluetoothDevice,
 restoreBluetoothDevices,
+scanBluetoothBridge,
+type NearbyBluetoothDevice,
 type BridgeBluetoothState,
 type BtAvailability,
 type BtConnectionInfo,
@@ -234,6 +236,8 @@ export function BluetoothDevices({
   const [note, setNote] = useState("");
   const [confirming, setConfirming] = useState("");
   const [showPairHelp, setShowPairHelp] = useState(false);
+  const [nearby, setNearby] = useState<NearbyBluetoothDevice[] | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [, setTick] = useState(0);
   const osRef = useRef(os);
   osRef.current = os;
@@ -271,7 +275,7 @@ export function BluetoothDevices({
       setBridge(bridgeState);
       const remembered = loadPairedDevices(osRef.current);
       let merged: PairedDevice[];
-      if (bridgeState) {
+      if (bridgeState && bridgeState.available) {
         // The Mac's paired list is authoritative for Mac devices;
         // browser-granted/remembered ones merge in beside it.
         merged = bridgeState.devices.map((d) => ({
@@ -316,6 +320,32 @@ export function BluetoothDevices({
   }, [refresh]);
 
   const pair = async () => {
+    if (isLocalStandalone()) {
+      // Real Mac pairing: scan nearby devices through the bridge,
+      // then Pair connects/pairs the chosen one on the Mac.
+      setScanning(true);
+      setNote("");
+      try {
+        const res = await scanBluetoothBridge();
+        if (!res.ok) {
+          setNearby(null);
+          setNote(
+            res.error ??
+              "Couldn't scan for Bluetooth devices on this Mac.",
+          );
+          return;
+        }
+        setNearby(res.devices.filter((d) => !d.paired));
+        if (res.devices.every((d) => d.paired)) {
+          setNote(
+            "No new devices found nearby. Put the device in pairing mode, keep it close, and scan again.",
+          );
+        }
+      } finally {
+        setScanning(false);
+      }
+      return;
+    }
     if (!availability?.supported) {
       setShowPairHelp((v) => !v);
       return;
@@ -344,6 +374,37 @@ export function BluetoothDevices({
     }
   };
 
+  const pairNearby = async (device: NearbyBluetoothDevice) => {
+    setBusy(device.address);
+    setNote("");
+    try {
+      const res = await bluetoothBridgeAction("pair", {
+        id: device.address,
+        address: device.address,
+        name: device.name,
+      });
+      if (!res.ok) {
+        setNote(
+          res.error ??
+            `Couldn't pair with ${device.name} — put it in pairing mode and retry.`,
+        );
+        return;
+      }
+      setNearby((prev) =>
+        prev ? prev.filter((d) => d.address !== device.address) : prev,
+      );
+      setNote(
+        res.connected
+          ? `Paired and connected to ${device.name}.`
+          : `Paired with ${device.name}. Tap Connect to link it.`,
+      );
+      void refresh();
+      window.setTimeout(() => void refresh(), 2000);
+    } finally {
+      setBusy("");
+    }
+  };
+
   const connect = async (device: PairedDevice) => {
     setBusy(device.id);
     setNote("");
@@ -357,13 +418,21 @@ export function BluetoothDevices({
           );
           return;
         }
+        // Only claim success the bridge verified on the Mac.
         persist(
           devicesRef.current.map((d) =>
-            d.id === device.id ? { ...d, connected: true } : d,
+            d.id === device.id
+              ? { ...d, connected: res.connected ?? true }
+              : d,
           ),
         );
-        setNote(`Connected to ${device.name}.`);
-        window.setTimeout(() => void refresh(), 800);
+        setNote(
+          res.connected === false
+            ? `${device.name} paired but didn't connect — tap Connect to try again.`
+            : `Connected to ${device.name}.`,
+        );
+        void refresh();
+        window.setTimeout(() => void refresh(), 2000);
         return;
       }
       if (bluetoothLive(device.id)) {
@@ -427,7 +496,8 @@ export function BluetoothDevices({
           );
           return;
         }
-        window.setTimeout(() => void refresh(), 800);
+        void refresh();
+        window.setTimeout(() => void refresh(), 2000);
       } else {
         disconnectBluetoothDevice(device.id);
       }
@@ -475,7 +545,7 @@ export function BluetoothDevices({
   const radioNote =
     !bridge && availability && availability.reason ? availability.reason : "";
   const macPowerNote =
-    bridge && bridge.powered === false
+    bridge?.available && bridge.powered === false
       ? "Bluetooth is off on this Mac — turn it on to connect devices."
       : "";
 
@@ -485,7 +555,7 @@ export function BluetoothDevices({
         <p className={`text-[12px] font-medium ${dim}`}>
           {variant === "menu"
             ? "Devices"
-            : bridge
+            : bridge?.available
               ? "Paired on this Mac"
               : devices.length > 0
                 ? `${devices.length} paired device${devices.length === 1 ? "" : "s"}`
@@ -649,6 +719,70 @@ export function BluetoothDevices({
         </ul>
       )}
 
+      {bridge && !bridge.available && (
+        <div className="mt-1.5">
+          <p role="alert" className="text-[12.5px] leading-snug">
+            Couldn't read this Mac's Bluetooth devices.
+          </p>
+          {bridge.error && (
+            <p className={`mt-1 text-[12px] leading-snug ${dim}`}>
+              {bridge.error}
+            </p>
+          )}
+          <button
+            type="button"
+            aria-label="Retry Bluetooth scan"
+            disabled={loading}
+            onClick={() => void refresh()}
+            className={`${btn} mt-2`}
+          >
+            {loading ? "Scanning…" : "Retry"}
+          </button>
+        </div>
+      )}
+      {nearby !== null && nearby.length > 0 && (
+        <div className="mt-2.5">
+          <p
+            className={`text-[11px] font-semibold uppercase tracking-wide ${dim}`}
+          >
+            Nearby Devices
+          </p>
+          <ul aria-label="Nearby Bluetooth devices">
+            {nearby.map((device) => (
+              <li
+                key={device.address}
+                className="flex items-center gap-2.5 py-2"
+              >
+                <span
+                  aria-hidden
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#8e8e93] text-white"
+                >
+                  {kindIcon(bluetoothDeviceKind(device.name))}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-semibold leading-tight">
+                    {device.name}
+                  </span>
+                  <span
+                    className={`block truncate text-[11.5px] leading-tight ${dim}`}
+                  >
+                    Not paired
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Pair ${device.name}`}
+                  disabled={busy === device.address}
+                  onClick={() => void pairNearby(device)}
+                  className={btn}
+                >
+                  {busy === device.address ? "Pairing…" : "Pair"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {radioNote && devices.length > 0 && (
         <p className={`mt-1.5 text-[12px] leading-snug ${dim}`}>{radioNote}</p>
       )}
@@ -661,12 +795,12 @@ export function BluetoothDevices({
           type="button"
           aria-label="Pair a Bluetooth device"
           aria-expanded={availability?.supported ? undefined : showPairHelp}
-          disabled={busy === "pair" || !on}
+          disabled={busy === "pair" || scanning || !on}
           onClick={() => void pair()}
           className={`${btn} flex items-center gap-1.5`}
         >
           <Bluetooth size={14} />
-          {busy === "pair" ? "Looking for devices…" : "Pair a device…"}
+          {busy === "pair" || scanning ? "Looking for devices…" : "Pair a device…"}
         </button>
         {variant === "panel" && (
           <button

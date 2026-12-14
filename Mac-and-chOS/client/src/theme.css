@@ -381,6 +381,27 @@ button {
 }
 .mac-dock-bounce {
   animation: mac-dock-bounce 0.62s cubic-bezier(0.3, 0.7, 0.4, 1) 2;
+  will-change: transform;
+}
+
+/* Dock (bottom bar) smoothness: auto-hide is a transform-only slide
+   with a spring-like ease; magnification transforms are written by
+   a requestAnimationFrame spring in App.tsx. No width/height or
+   layout animation anywhere in the Dock. */
+.mac-dock {
+  transition: transform 0.42s cubic-bezier(0.22, 1.15, 0.32, 1);
+  will-change: transform;
+}
+.mac-dock-icon {
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mac-dock {
+    transition: none;
+  }
+}
+.reduce-motion .mac-dock {
+  transition: none;
 }
 
 @keyframes mac-spotlight-in {

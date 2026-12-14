@@ -13,11 +13,14 @@
 //      bluetooth.tsx, so they reappear as paired even where the
 //      browser radio is unavailable.
 //
-// Wi-Fi sources, in order:
+// Wi-Fi sources:
 //   1. Standalone bridge: ./api/wifi-networks lists the Mac's real
 //      networks, ./join-wifi joins on Brian's click (password he
 //      entered, sent once, never stored), ./wifi-power toggles radio.
-//   2. The Muse space: the in-desktop network set in wifi.tsx.
+//   2. Anywhere else a browser cannot scan for networks, so the UI
+//      shows an honest "couldn't scan" state — never invented
+//      placeholder networks (Brian, 2026-12-13: "none of these are
+//      real networks").
 //
 // Bridge endpoints are only ever probed on localhost top-level pages
 // (the standalone server on Brian's own Mac) — never from the Muse
@@ -334,6 +337,8 @@ export interface BridgeBluetoothState {
   available: boolean;
   powered: boolean | null;
   devices: BridgeBluetoothDevice[];
+  /** Why the bridge scan failed, when it did. */
+  error?: string;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -344,14 +349,30 @@ const numOrNull = (v: unknown): number | null =>
  * The Mac's already-paired Bluetooth devices from the standalone
  * bridge. Contract: GET ./api/bluetooth-devices ->
  * { available: true, powered: true, devices: [{ id, address, name,
- * kind, connected, battery }] }. Returns null outside standalone
- * mode or when the bridge doesn't answer.
+ * kind, connected, battery }] }. Null only outside standalone mode;
+ * in standalone a failed scan returns available:false with the
+ * reason so the UI can say so honestly instead of pretending.
  */
 export async function fetchBluetoothBridge(): Promise<BridgeBluetoothState | null> {
+  if (!isLocalStandalone()) return null;
   const data = await bridgeGet("./api/bluetooth-devices");
-  if (!data || typeof data !== "object") return null;
+  if (!data || typeof data !== "object") {
+    return {
+      available: false,
+      powered: null,
+      devices: [],
+      error: "Couldn't reach the local Mac-and-chOS server to list Bluetooth devices.",
+    };
+  }
   const root = data as Record<string, unknown>;
-  if (root.available === false) return null;
+  if (root.available === false) {
+    return {
+      available: false,
+      powered: typeof root.powered === "boolean" ? root.powered : null,
+      devices: [],
+      error: str(root.error) || "Couldn't read this Mac's Bluetooth devices.",
+    };
+  }
   const rows = Array.isArray(root.devices) ? root.devices : [];
   const devices: BridgeBluetoothDevice[] = [];
   for (const row of rows) {
@@ -377,18 +398,19 @@ export async function fetchBluetoothBridge(): Promise<BridgeBluetoothState | nul
     available: true,
     powered: typeof root.powered === "boolean" ? root.powered : null,
     devices,
+    error: str(root.error) || undefined,
   };
 }
 
 /**
- * Connect / disconnect / forget a Mac-paired device through the
+ * Connect / disconnect / pair / forget a Mac device through the
  * standalone bridge. Contract: POST ./bluetooth-device
  * { action, id, address, name } -> { ok: true }.
  */
 export async function bluetoothBridgeAction(
-  action: "connect" | "disconnect" | "forget",
+  action: "connect" | "disconnect" | "forget" | "pair",
   device: { id: string; address?: string; name: string },
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; connected?: boolean }> {
   const res = await bridgePost("./bluetooth-device", {
     action,
     id: device.id,
@@ -396,7 +418,47 @@ export async function bluetoothBridgeAction(
     name: device.name,
   });
   if (res.ok) emitBluetoothChange();
-  return res;
+  return {
+    ok: res.ok,
+    error: res.error,
+    connected:
+      typeof res.data?.connected === "boolean" ? res.data.connected : undefined,
+  };
+}
+
+export interface NearbyBluetoothDevice {
+  address: string;
+  name: string;
+  paired: boolean;
+  connected: boolean;
+}
+
+/**
+ * Scan for nearby Bluetooth devices to pair (standalone Mac only).
+ * Contract: POST ./bluetooth-scan -> { ok: true, devices:
+ * [{ address, name, paired, connected }] }.
+ */
+export async function scanBluetoothBridge(): Promise<{
+  ok: boolean;
+  error?: string;
+  devices: NearbyBluetoothDevice[];
+}> {
+  const res = await bridgePost("./bluetooth-scan", {});
+  const rows = Array.isArray(res.data?.devices) ? res.data.devices : [];
+  const devices: NearbyBluetoothDevice[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const address = str(r.address);
+    if (!address) continue;
+    devices.push({
+      address,
+      name: str(r.name).trim() || address,
+      paired: r.paired === true,
+      connected: r.connected === true,
+    });
+  }
+  return { ok: res.ok, error: res.error, devices };
 }
 
 /** Toggle the Mac's Bluetooth radio through the standalone bridge. */
@@ -421,19 +483,49 @@ export interface BridgeWifiState {
   powered: boolean | null;
   current: string;
   networks: BridgeWifiNetwork[];
+  /** Why the scan failed / returned no names, when it did. */
+  error?: string;
+  /**
+   * macOS withheld SSIDs (newer macOS redacts network names for
+   * programs without Location Services authorization). The UI
+   * surfaces the permission fix instead of an empty/fake list.
+   */
+  ssidsRedacted?: boolean;
 }
 
 /**
  * The Mac's real Wi-Fi networks from the standalone bridge.
  * Contract: GET ./api/wifi-networks -> { available: true,
  * powered: true, current: "SSID", networks: [{ ssid, signal (0-100)
- * or rssi (dBm), secured, known }] }. Null outside standalone mode.
+ * or rssi (dBm), secured, known }], error?, ssidsRedacted? }.
+ * Null only outside standalone mode. In standalone mode a failed
+ * scan returns available:false with the reason - callers must show
+ * that honestly, never substitute invented networks.
  */
 export async function fetchWifiBridge(): Promise<BridgeWifiState | null> {
+  if (!isLocalStandalone()) return null;
   const data = await bridgeGet("./api/wifi-networks");
-  if (!data || typeof data !== "object") return null;
+  if (!data || typeof data !== "object") {
+    return {
+      available: false,
+      powered: null,
+      current: "",
+      networks: [],
+      error:
+        "Couldn't reach the local Mac-and-chOS server to scan for Wi-Fi networks.",
+    };
+  }
   const root = data as Record<string, unknown>;
-  if (root.available === false) return null;
+  if (root.available === false) {
+    return {
+      available: false,
+      powered: typeof root.powered === "boolean" ? root.powered : null,
+      current: str(root.current),
+      networks: [],
+      error: str(root.error) || "Couldn't scan for Wi-Fi networks on this Mac.",
+      ssidsRedacted: root.ssidsRedacted === true,
+    };
+  }
   const rows = Array.isArray(root.networks) ? root.networks : [];
   const networks: BridgeWifiNetwork[] = [];
   const seen = new Set<string>();
@@ -442,6 +534,8 @@ export async function fetchWifiBridge(): Promise<BridgeWifiState | null> {
     const r = row as Record<string, unknown>;
     const ssid = str(r.ssid) || str(r.name);
     if (!ssid || seen.has(ssid)) continue;
+    // macOS redaction placeholders are not networks.
+    if (/^<?redacted>?$/i.test(ssid)) continue;
     seen.add(ssid);
     let signal = numOrNull(r.signal);
     if (signal === null) {
@@ -456,11 +550,16 @@ export async function fetchWifiBridge(): Promise<BridgeWifiState | null> {
       known: r.known === true,
     });
   }
+  const current = /^<?redacted>?$/i.test(str(root.current))
+    ? ""
+    : str(root.current);
   return {
     available: true,
     powered: typeof root.powered === "boolean" ? root.powered : null,
-    current: str(root.current),
+    current,
     networks,
+    error: str(root.error) || undefined,
+    ssidsRedacted: root.ssidsRedacted === true,
   };
 }
 

@@ -12,7 +12,14 @@ cd "$(dirname "$0")/.."
 APP="Mac-and-chOS.app"
 PAYLOAD="$APP/Contents/Resources/Mac-and-chOS"
 
-mkdir -p "$PAYLOAD"
+# Launcher + Info.plist are canonical in packaging/ so a refresh can
+# never resurrect an old launcher (the pre-launchd launcher spawned
+# the server as a child of the script app and failed to bind
+# 127.0.0.1:5181 on Brian's Mac while Terminal worked).
+mkdir -p "$APP/Contents/MacOS" "$PAYLOAD"
+cp packaging/Mac-and-chOS-launcher.sh "$APP/Contents/MacOS/Mac-and-chOS"
+cp packaging/Info.plist "$APP/Contents/Info.plist"
+chmod +x "$APP/Contents/MacOS/Mac-and-chOS"
 rm -rf "$PAYLOAD/dist" "$PAYLOAD/personal"
 cp server.mjs "$PAYLOAD/server.mjs"
 cp -R dist "$PAYLOAD/dist"

@@ -5,10 +5,16 @@
 // icons, click another network to switch, password prompt for
 // secured networks, remembered networks join directly.
 //
-// Sources, in order: the standalone local-server bridge (the Mac's
-// real networks; joining sends the password Brian entered to the
-// local server once and never stores it), otherwise the in-desktop
-// Mac-and-chOS network set. The current network, on/off state, and
+// Source: the standalone local-server bridge (the Mac's real
+// networks; joining sends the password Brian entered to the local
+// server once and never stores it). There is NO placeholder network
+// list: Brian (2026-12-13) saw invented networks (HomeNetwork,
+// Guest Network, Coffee Shop...) in standalone mode when the bridge
+// scan failed, and said "none of these are real networks." A failed
+// or SSID-redacted scan now shows an honest "couldn't scan" state
+// with Retry (and the Location Services fix when macOS withholds
+// names); outside standalone, where a browser cannot scan, the
+// panel says so. The current network, on/off state, and
 // known-network names (never passwords) persist per account in
 // settings, so Control Center, Settings, the menu bar, and Safari's
 // online/offline state always agree.
@@ -32,8 +38,29 @@ export interface WifiNetwork {
   known: boolean;
 }
 
+// Placeholder names shipped before 2026-12-13. They may still sit in
+// persisted settings from that build; treat them as unset unless the
+// real bridge has since confirmed a network with that exact name
+// (wifiCurrentReal.v1, set in refresh below).
+const PLACEHOLDER_SSIDS = new Set([
+  "HomeNetwork",
+  "HomeNetwork-5G",
+  "Guest Network",
+  "Office",
+  "Coffee Shop",
+  "Neighbor's Wi-Fi",
+  "Airport Free WiFi",
+]);
+
 export function currentWifiNetwork(os: OS): string {
-  return os.settings["wifiNetwork"] ?? "HomeNetwork";
+  const current = os.settings["wifiNetwork"] ?? "";
+  if (
+    PLACEHOLDER_SSIDS.has(current) &&
+    os.settings["wifiCurrentReal.v1"] !== current
+  ) {
+    return "";
+  }
+  return current;
 }
 
 export function loadKnownWifi(os: OS): string[] {
@@ -43,14 +70,18 @@ export function loadKnownWifi(os: OS): string[] {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
         return parsed.filter(
-          (s): s is string => typeof s === "string" && s.length > 0,
+          (s): s is string =>
+            typeof s === "string" &&
+            s.length > 0 &&
+            !PLACEHOLDER_SSIDS.has(s),
         );
       }
     }
   } catch {
     /* fall through */
   }
-  return [currentWifiNetwork(os)];
+  const current = currentWifiNetwork(os);
+  return current ? [current] : [];
 }
 
 /**
@@ -69,40 +100,6 @@ export async function setWifiPower(
     return { ok: false, error: res.error };
   }
   return { ok: true };
-}
-
-// The in-desktop network set for the Muse space, where a browser
-// cannot scan for real networks. Generic names only; the current
-// network and any remembered networks merge in beside these.
-const DESKTOP_NETWORKS: Array<Omit<WifiNetwork, "known">> = [
-  { ssid: "HomeNetwork", signal: 92, secured: true },
-  { ssid: "HomeNetwork-5G", signal: 78, secured: true },
-  { ssid: "Guest Network", signal: 71, secured: false },
-  { ssid: "Office", signal: 64, secured: true },
-  { ssid: "Coffee Shop", signal: 58, secured: false },
-  { ssid: "Neighbor's Wi-Fi", signal: 43, secured: true },
-  { ssid: "Airport Free WiFi", signal: 28, secured: false },
-];
-
-function desktopNetworks(os: OS): WifiNetwork[] {
-  const known = new Set(loadKnownWifi(os));
-  const current = currentWifiNetwork(os);
-  known.add(current);
-  const list = DESKTOP_NETWORKS.map((n) => ({
-    ...n,
-    known: known.has(n.ssid),
-  }));
-  for (const ssid of known) {
-    if (!list.some((n) => n.ssid === ssid)) {
-      list.push({
-        ssid,
-        signal: ssid === current ? 88 : 55,
-        secured: true,
-        known: true,
-      });
-    }
-  }
-  return list;
 }
 
 function SignalBars({ signal }: { signal: number }) {
@@ -156,11 +153,18 @@ export function WifiNetworks({
     try {
       const state = await fetchWifiBridge();
       setBridge(state);
-      if (state) {
+      if (state && state.available) {
         // The Mac's real state wins: current network always, radio
         // power when the bridge is first discovered.
-        if (state.current && state.current !== currentWifiNetwork(osRef.current)) {
-          osRef.current.setSetting("wifiNetwork", state.current);
+        if (state.current) {
+          // A bridge-reported name is real even if it matches an old
+          // placeholder name.
+          if (osRef.current.settings["wifiCurrentReal.v1"] !== state.current) {
+            osRef.current.setSetting("wifiCurrentReal.v1", state.current);
+          }
+          if (state.current !== currentWifiNetwork(osRef.current)) {
+            osRef.current.setSetting("wifiNetwork", state.current);
+          }
         }
         if (!bridgeSeenRef.current && state.powered !== null) {
           osRef.current.setSetting("wifi", state.powered ? "on" : "off");
@@ -182,16 +186,31 @@ export function WifiNetworks({
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  const standalone = isLocalStandalone();
   const knownSet = new Set(loadKnownWifi(os));
-  knownSet.add(current);
-  const networks: WifiNetwork[] = bridge
-    ? bridge.networks.map((n) => ({
-        ...n,
-        known: n.known || knownSet.has(n.ssid),
-      }))
-    : desktopNetworks(os);
-  if (on && current && !networks.some((n) => n.ssid === current)) {
-    networks.push({ ssid: current, signal: 80, secured: true, known: true });
+  if (current) knownSet.add(current);
+  // Real bridge networks only. No bridge (space) or a failed scan
+  // means an empty list plus an honest explanation below - never
+  // invented networks.
+  const networks: WifiNetwork[] =
+    bridge && bridge.available
+      ? bridge.networks.map((n) => ({
+          ...n,
+          known: n.known || knownSet.has(n.ssid),
+        }))
+      : [];
+  if (
+    on &&
+    bridge?.available &&
+    bridge.current &&
+    !networks.some((n) => n.ssid === bridge.current)
+  ) {
+    networks.push({
+      ssid: bridge.current,
+      signal: 80,
+      secured: true,
+      known: true,
+    });
   }
   const currentNetwork = on
     ? networks.find((n) => n.ssid === current)
@@ -224,7 +243,7 @@ export function WifiNetworks({
     }
     setJoining(network.ssid);
     try {
-      if (bridge) {
+      if (bridge && bridge.available) {
         const res = await joinWifiBridge(network.ssid, enteredPassword);
         if (!res.ok) {
           setError(
@@ -236,17 +255,16 @@ export function WifiNetworks({
         osRef.current.setSetting("wifi", "on");
         osRef.current.setSetting("wifiNetwork", res.current || network.ssid);
       } else {
-        // In-desktop join: brief connecting state, then the switch
-        // lands everywhere (tile, Settings, menu bar, Safari).
-        await new Promise((r) => window.setTimeout(r, 700));
-        osRef.current.setSetting("wifi", "on");
-        osRef.current.setSetting("wifiNetwork", network.ssid);
+        setError(
+          "Joining a real network needs the standalone Mac-and-chOS app on your Mac.",
+        );
+        return;
       }
       saveKnown([...loadKnownWifi(osRef.current), network.ssid]);
       setPasswordFor("");
       setPassword("");
       setNote(`Connected to ${network.ssid}.`);
-      if (bridge) window.setTimeout(() => void refresh(), 800);
+      if (bridge?.available) window.setTimeout(() => void refresh(), 800);
     } finally {
       setJoining("");
     }
@@ -415,7 +433,7 @@ export function WifiNetworks({
     <div>
       <div className="flex items-center justify-between gap-2">
         <p className={`text-[12px] font-medium ${dim}`}>
-          {bridge ? "Networks on this Mac" : "Wi-Fi Networks"}
+          {standalone ? "Networks on this Mac" : "Wi-Fi Networks"}
         </p>
         <button
           type="button"
@@ -468,16 +486,73 @@ export function WifiNetworks({
           <p className={`mt-2 text-[11px] font-semibold uppercase tracking-wide ${dim}`}>
             Other Networks
           </p>
-          {loading && others.length === 0 ? (
-            <p className={`mt-1.5 text-[12.5px] ${dim}`}>Looking for networks…</p>
-          ) : others.length === 0 ? (
-            <p className={`mt-1.5 text-[12.5px] ${dim}`}>
-              No other networks in range.
-            </p>
-          ) : (
+          {others.length > 0 ? (
             <ul aria-label="Other Wi-Fi networks">
               {others.map((n) => renderRow(n, false))}
             </ul>
+          ) : loading && !bridge ? (
+            <p className={`mt-1.5 text-[12.5px] ${dim}`}>Looking for networks…</p>
+          ) : !standalone ? (
+            <p className={`mt-1.5 text-[12.5px] leading-snug ${dim}`}>
+              Real Wi-Fi networks show in the standalone Mac-and-chOS
+              app on your Mac — a browser here can't scan for them.
+            </p>
+          ) : bridge && !bridge.available ? (
+            <div className="mt-1.5">
+              <p role="alert" className="text-[12.5px] leading-snug">
+                Couldn't scan for Wi-Fi networks on this Mac.
+              </p>
+              {bridge.error && (
+                <p className={`mt-1 text-[12px] leading-snug ${dim}`}>
+                  {bridge.error}
+                </p>
+              )}
+              {bridge.ssidsRedacted && (
+                <p className={`mt-1 text-[12px] leading-snug ${dim}`}>
+                  macOS withholds network names from programs without
+                  Location Services permission. In System Settings &gt;
+                  Privacy &amp; Security &gt; Location Services, allow
+                  Mac-and-chOS (or Terminal, if you started it with
+                  START.command), then retry.
+                </p>
+              )}
+              <button
+                type="button"
+                aria-label="Retry Wi-Fi scan"
+                disabled={loading}
+                onClick={() => void refresh()}
+                className={`${btn} mt-2.5`}
+              >
+                {loading ? "Scanning…" : "Retry"}
+              </button>
+            </div>
+          ) : bridge?.ssidsRedacted || (bridge?.error && networks.length === 0) ? (
+            <div className="mt-1.5">
+              <p role="alert" className="text-[12.5px] leading-snug">
+                macOS isn't sharing Wi-Fi network names with
+                Mac-and-chOS.
+              </p>
+              <p className={`mt-1 text-[12px] leading-snug ${dim}`}>
+                {bridge.error ??
+                  "Newer macOS redacts SSIDs for programs without Location Services permission."}{" "}
+                In System Settings &gt; Privacy &amp; Security &gt;
+                Location Services, allow Mac-and-chOS (or Terminal, if
+                you started it with START.command), then retry.
+              </p>
+              <button
+                type="button"
+                aria-label="Retry Wi-Fi scan"
+                disabled={loading}
+                onClick={() => void refresh()}
+                className={`${btn} mt-2.5`}
+              >
+                {loading ? "Scanning…" : "Retry"}
+              </button>
+            </div>
+          ) : (
+            <p className={`mt-1.5 text-[12.5px] ${dim}`}>
+              No other networks in range.
+            </p>
           )}
         </>
       )}
@@ -492,12 +567,7 @@ export function WifiNetworks({
           {note}
         </p>
       )}
-      {!bridge && variant !== "settings" && (
-        <p className={`mt-2 text-[11px] leading-snug ${dim}`}>
-          Mac-and-chOS networks — the standalone app shows your Mac's
-          real Wi-Fi.
-        </p>
-      )}
+
     </div>
   );
 }

@@ -243,7 +243,6 @@ export function App() {
     Number(settings["dockSize"] ?? 52),
     viewportW < 720 ? 44 : 72,
   );
-  const magnify = (settings["magnify"] ?? "on") === "on";
 
   const [phase, setPhase] = useState<Phase>("boot");
   const [windows, setWindows] = useState<WinState[]>([]);
@@ -266,7 +265,6 @@ export function App() {
   const [notifLog, setNotifLog] = useState<Toast[]>([]);
   const [now, setNow] = useState(new Date());
   const [battery, setBattery] = useState<{ level: number; charging: boolean } | null>(null);
-  const [dockHover, setDockHover] = useState<number | null>(null);
     const [dockRevealed, setDockRevealed] = useState(false);
   // Auto-hide: once revealed, moving the pointer away from the Dock
   // edge hides it again (pointerleave on the Dock alone can miss
@@ -421,6 +419,122 @@ export function App() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  // Dock magnification, fluid at 60fps: pointer position is tracked
+  // in refs (never React state, so mousemove re-renders nothing) and
+  // a requestAnimationFrame spring eases a fractional hover position
+  // + strength toward the pointer, writing transform-only styles
+  // (scale + neighbor push) straight to the icon elements. Layout
+  // size never changes, so there is no layout thrash or stepping.
+  const dockIconEls = useRef<Array<HTMLElement | null>>([]);
+  const dockAnim = useRef({
+    pos: 0,
+    strength: 0,
+    targetPos: 0,
+    targetStrength: 0,
+    raf: 0,
+    centers: [] as number[],
+    vertical: false,
+    baseSize: 52,
+  });
+  const dockReducedMotion = () =>
+    settingsRef.current["reduceMotion"] === "on" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const dockApplyFrame = useCallback(() => {
+    const anim = dockAnim.current;
+    // Critically-damped-ish spring: fast follow, no overshoot wobble.
+    anim.pos += (anim.targetPos - anim.pos) * 0.35;
+    anim.strength += (anim.targetStrength - anim.strength) * 0.22;
+    const settled =
+      Math.abs(anim.targetPos - anim.pos) < 0.001 &&
+      Math.abs(anim.targetStrength - anim.strength) < 0.001;
+    if (settled) {
+      anim.pos = anim.targetPos;
+      anim.strength = anim.targetStrength;
+    }
+    dockIconEls.current.forEach((el, i) => {
+      if (!el) return;
+      if (anim.strength <= 0.001) {
+        el.style.transform = "";
+        return;
+      }
+      const d = i - anim.pos;
+      const falloff = Math.exp(-(d * d) / 2.2);
+      const scale = 1 + 0.55 * anim.strength * falloff;
+      // Neighbors slide away from the magnified icon (transform
+      // only; layout boxes stay put).
+      const push =
+        anim.baseSize * 0.34 * anim.strength * d * falloff;
+      el.style.transform = anim.vertical
+        ? `translateY(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`
+        : `translateX(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`;
+    });
+    if (!settled) {
+      anim.raf = window.requestAnimationFrame(dockApplyFrame);
+    } else {
+      anim.raf = 0;
+    }
+  }, []);
+  const dockKick = useCallback(() => {
+    const anim = dockAnim.current;
+    if (!anim.raf) anim.raf = window.requestAnimationFrame(dockApplyFrame);
+  }, [dockApplyFrame]);
+  const dockPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, vertical: boolean, baseSize: number) => {
+      if ((settingsRef.current["magnify"] ?? "on") !== "on") return;
+      if (dockReducedMotion()) return;
+      const anim = dockAnim.current;
+      anim.vertical = vertical;
+      anim.baseSize = baseSize;
+      const container = e.currentTarget;
+      // Icon centers from layout offsets (transforms don't affect
+      // offsetLeft/Top), cached per move burst; cheap enough to
+      // refresh when the icon count changes.
+      const els = dockIconEls.current.filter(Boolean) as HTMLElement[];
+      if (anim.centers.length !== els.length) {
+        anim.centers = els.map((el) => {
+          let offset = vertical ? el.offsetTop : el.offsetLeft;
+          let node: HTMLElement | null = el.offsetParent as HTMLElement | null;
+          while (node && node !== container) {
+            offset += vertical ? node.offsetTop : node.offsetLeft;
+            node = node.offsetParent as HTMLElement | null;
+          }
+          return offset + baseSize / 2;
+        });
+      }
+      if (anim.centers.length === 0) return;
+      const rect = container.getBoundingClientRect();
+      const pointer = vertical
+        ? e.clientY - rect.top
+        : e.clientX - rect.left;
+      // Fractional index: interpolate between neighboring centers so
+      // magnification glides continuously instead of stepping icon
+      // to icon.
+      const centers = anim.centers;
+      let pos = centers.length - 1;
+      if (pointer <= (centers[0] ?? 0)) pos = 0;
+      else {
+        for (let i = 1; i < centers.length; i++) {
+          const prev = centers[i - 1] ?? 0;
+          const next = centers[i] ?? prev;
+          if (pointer <= next) {
+            pos = i - 1 + (next > prev ? (pointer - prev) / (next - prev) : 0);
+            break;
+          }
+        }
+      }
+      if (anim.strength === 0 && anim.targetStrength === 0) anim.pos = pos;
+      anim.targetPos = pos;
+      anim.targetStrength = 1;
+      dockKick();
+    },
+    [dockKick],
+  );
+  const dockPointerLeave = useCallback(() => {
+    const anim = dockAnim.current;
+    anim.targetStrength = 0;
+    anim.centers = [];
+    dockKick();
+  }, [dockKick]);
   const userNameRef = useRef(userName);
   userNameRef.current = userName;
   const showToast = useCallback((title: string, body: string) => {
@@ -1854,7 +1968,7 @@ export function App() {
             now={now}
             battery={battery}
             wifiOn={(settings["wifi"] ?? "on") === "on"}
-            wifiNetwork={settings["wifiNetwork"] ?? "HomeNetwork"}
+            wifiNetwork={currentWifiNetwork(liveOs)}
             bluetoothOn={(settings["bluetooth"] ?? "on") === "on"}
             bluetoothName={settings["btConnectedName"] ?? ""}
             focusOn={(settings["focus"] ?? "off") === "on"}
@@ -1966,11 +2080,12 @@ export function App() {
                   data-dock=""
                   data-dock-shown={dockShown ? "true" : "false"}
                   onPointerEnter={() => setDockRevealed(true)}
+                  onPointerMove={(e) => dockPointerMove(e, vertical, dockSize)}
                   onPointerLeave={() => {
-                    setDockHover(null);
+                    dockPointerLeave();
                     if (autohide) setDockRevealed(false);
                   }}
-                  className={`pointer-events-auto flex gap-[3px] rounded-[26px] transition-transform duration-300 ${
+                  className={`mac-dock pointer-events-auto flex gap-[3px] rounded-[26px] ${
                     vertical
                       ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-[7px] py-2"
                       : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 pb-[5px] pt-[7px]"
@@ -1982,13 +2097,11 @@ export function App() {
                       app={entry.app}
                       baseSize={dockSize}
                       vertical={vertical}
-                      scale={
-                        magnify && dockHover !== null
-                          ? 1 + 0.55 * Math.exp(-((dockHover - i) ** 2) / 2.2)
-                          : 1
-                      }
+                      dockPos={pos}
+                      iconRef={(el) => {
+                        dockIconEls.current[i] = el;
+                      }}
                       running={runningApps.has(entry.app)}
-                      onHover={() => setDockHover(i)}
                       onClick={() => openApp(entry.app)}
                     />
                   ))}
@@ -2002,14 +2115,12 @@ export function App() {
                     app="trash"
                     baseSize={dockSize}
                     vertical={vertical}
-                    scale={
-                      magnify && dockHover !== null
-                        ? 1 + 0.55 * Math.exp(-((dockHover - dockList.length) ** 2) / 2.2)
-                        : 1
-                    }
+                    dockPos={pos}
+                    iconRef={(el) => {
+                      dockIconEls.current[dockList.length] = el;
+                    }}
                     running={runningApps.has("trash")}
                     full={childrenOf(state.files, trash).length > 0}
-                    onHover={() => setDockHover(dockList.length)}
                     onClick={() => openApp("trash")}
                   />
                 </div>
@@ -3968,12 +4079,14 @@ function MenuBar({
             type="button"
             aria-label={
               wifiOn
-                ? `Wi-Fi on, connected to ${wifiNetwork} — Wi-Fi menu`
+                ? wifiNetwork
+                  ? `Wi-Fi on, connected to ${wifiNetwork} — Wi-Fi menu`
+                  : "Wi-Fi on, not connected — Wi-Fi menu"
                 : "Wi-Fi off — Wi-Fi menu"
             }
             aria-haspopup="menu"
             aria-expanded={statusMenu === "wifi"}
-            title={wifiOn ? `Wi-Fi: ${wifiNetwork}` : "Wi-Fi: Off"}
+            title={wifiOn ? (wifiNetwork ? `Wi-Fi: ${wifiNetwork}` : "Wi-Fi: Not connected") : "Wi-Fi: Off"}
             onClick={(e) => { e.stopPropagation(); onWifi(); }}
             onMouseEnter={() => {
               if (statusMenu && statusMenu !== "wifi") onWifi();
@@ -4084,31 +4197,38 @@ function MenuBar({
 function DockIcon({
   app,
   baseSize,
-  scale,
   running,
   full,
   vertical,
-  onHover,
+  dockPos,
+  iconRef,
   onClick,
 }: {
   app: AppId;
   baseSize: number;
-  scale: number;
   running: boolean;
   full?: boolean;
   vertical?: boolean;
-  onHover: () => void;
+  dockPos?: string;
+  iconRef?: (el: HTMLElement | null) => void;
   onClick: () => void;
 }) {
   const [tip, setTip] = useState(false);
   const [bouncing, setBouncing] = useState(false);
-  const size = Math.round(baseSize * scale);
+  // Layout size is fixed at baseSize; magnification is a transform
+  // written by the Dock's rAF spring (see dockPointerMove), so hover
+  // never triggers layout or re-renders.
+  const origin = vertical
+    ? dockPos === "right"
+      ? "origin-right"
+      : "origin-left"
+    : "origin-bottom";
   return (
     <div className={`relative flex items-center ${vertical ? "flex-row" : "flex-col"}`}>
       {tip && (
         <span
           className={`mac-menu pointer-events-none absolute z-10 whitespace-nowrap !rounded-lg px-3 py-[5px] text-[13px] font-medium ${
-            vertical ? "left-full ml-3.5" : "-top-11"
+            vertical ? "left-full ml-3.5" : "-top-[74px]"
           }`}
         >
           {appMeta(app).name}
@@ -4126,17 +4246,21 @@ function DockIcon({
           }
           onClick();
         }}
-        onMouseEnter={() => {
-          onHover();
-          setTip(true);
-        }}
+        onMouseEnter={() => setTip(true)}
         onMouseLeave={() => setTip(false)}
-        className={`origin-bottom transition-[width,height] duration-150 ease-[cubic-bezier(0.25,0.9,0.3,1)] active:brightness-[0.72] ${
-          bouncing ? "mac-dock-bounce" : ""
-        }`}
-        style={{ width: size, height: size }}
+        className="active:brightness-[0.72]"
+        style={{ width: baseSize, height: baseSize }}
       >
-        <AppIcon app={app} size={size} />
+        <span
+          ref={iconRef}
+          data-dock-icon=""
+          className={`mac-dock-icon block ${origin} ${
+            bouncing ? "mac-dock-bounce" : ""
+          }`}
+          style={{ width: baseSize, height: baseSize }}
+        >
+          <AppIcon app={app} size={baseSize} />
+        </span>
       </button>
       <span
         aria-hidden
@@ -4604,7 +4728,7 @@ function ControlCenter({
           {connRow(
             "Wi-Fi",
             isOn("wifi") ? <Wifi size={17} /> : <WifiOff size={17} />,
-            isOn("wifi") ? currentWifiNetwork(os) : "Off",
+            isOn("wifi") ? currentWifiNetwork(os) || "Not connected" : "Off",
             isOn("wifi"),
             () => {
               setPowerNote("");

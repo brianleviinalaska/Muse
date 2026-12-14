@@ -16,10 +16,12 @@
 //   POST /send-mail       {to, subject, body} AppleScript to the Mail app
 //   GET  /api/bluetooth-devices             paired devices (system_profiler
 //                                           on a Mac, PnP devices on Windows)
-//   POST /bluetooth-device {action,address} connect/disconnect/forget
+//   POST /bluetooth-device {action,address} connect/disconnect/pair/forget
+//                                           (Swift IOBluetooth helper, blueutil fallback)
+//   POST /bluetooth-scan                    nearby devices for pairing (helper inquiry)
 //                                           (blueutil on a Mac; on Windows
 //                                           this points at Windows Settings)
-//   POST /bluetooth-power  {on}             radio on/off (blueutil on a Mac)
+//   POST /bluetooth-power  {on}             radio on/off (helper/blueutil on a Mac)
 //   GET  /api/wifi-networks                 real networks + current SSID
 //                                           (networksetup / netsh wlan)
 //   POST /join-wifi        {ssid,password?} password used once, never stored
@@ -71,7 +73,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DIST = join(ROOT, "dist");
-const PORT = 5181;
+// Fixed port the .app launcher, START.command, and Spotify redirect
+// URI all agree on; env override is a test/manual escape hatch only.
+const PORT = Number(process.env.MAC_AND_CHOS_PORT) || 5181;
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
 // Test hook: MAC_AND_CHOS_APPS_DIRS overrides scan folders (path-delimited).
@@ -684,6 +688,7 @@ async function windowsBluetoothState() {
 }
 async function bluetoothState() {
   let data = await fixtureJson("MAC_AND_CHOS_BT_FIXTURE");
+  if (data?.__btState) return data.__btState;
   if (!data) {
     if (IS_WIN) return windowsBluetoothState();
     if (!IS_MAC) return { available: false, powered: null, devices: [], error: "Bluetooth bridge only works in the standalone app on a Mac or Windows PC." };
@@ -721,22 +726,215 @@ function blueutilPath() {
   return null;
 }
 const BT_ADDRESS = /^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$/;
+// Mac Bluetooth control without Homebrew/blueutil: a tiny Swift
+// IOBluetooth helper compiled once into the cache folder (same
+// pattern as the window-capture helper). Brian's Mac has no
+// Homebrew, so requiring blueutil meant Connect could never work.
+// Order: Swift helper -> blueutil if installed -> honest error.
+// macOS may ask for Bluetooth permission for Mac-and-chOS the first
+// time (NSBluetoothAlwaysUsageDescription is in the app's
+// Info.plist); the helper reports the device's real final state so
+// the UI never shows a fake success.
+const MAC_BT_SWIFT = `
+import Foundation
+import IOBluetooth
+
+@_silgen_name("IOBluetoothPreferenceSetControllerPowerState")
+func IOBluetoothPreferenceSetControllerPowerState(_ state: Int32)
+@_silgen_name("IOBluetoothPreferenceGetControllerPowerState")
+func IOBluetoothPreferenceGetControllerPowerState() -> Int32
+
+func waitFor(_ seconds: Double, _ condition: () -> Bool) -> Bool {
+  let deadline = Date().addingTimeInterval(seconds)
+  while Date() < deadline {
+    if condition() { return true }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+  }
+  return condition()
+}
+
+let args = CommandLine.arguments
+guard args.count >= 2 else { print("usage"); exit(2) }
+let action = args[1]
+
+if action == "power" {
+  guard args.count >= 3 else { print("usage"); exit(2) }
+  let on = args[2] == "1"
+  IOBluetoothPreferenceSetControllerPowerState(on ? 1 : 0)
+  let ok = waitFor(5) { (IOBluetoothPreferenceGetControllerPowerState() != 0) == on }
+  print(ok ? (on ? "powered-on" : "powered-off") : "power-failed")
+  exit(ok ? 0 : 3)
+}
+
+if action == "scan" {
+  final class InquiryDelegate: NSObject, IOBluetoothDeviceInquiryDelegate {
+    var found: [String: IOBluetoothDevice] = [:]
+    func deviceInquiryDeviceFound(_ sender: IOBluetoothDeviceInquiry, device: IOBluetoothDevice) {
+      if let addr = device.addressString { found[addr] = device }
+    }
+  }
+  let delegate = InquiryDelegate()
+  guard let inquiry = IOBluetoothDeviceInquiry(delegate: delegate) else {
+    print("scan-unavailable"); exit(3)
+  }
+  inquiry.updateNewDeviceNames = true
+  let started = inquiry.start()
+  if started != kIOReturnSuccess {
+    print("scan-failed:\\(started)"); exit(3)
+  }
+  _ = waitFor(9) { false }
+  inquiry.stop()
+  for device in delegate.found.values {
+    let name = (device.name ?? "").replacingOccurrences(of: "\\t", with: " ")
+    print("\\(device.addressString ?? "")\\t\\(name)\\t\\(device.isPaired() ? 1 : 0)\\t\\(device.isConnected() ? 1 : 0)")
+  }
+  exit(0)
+}
+
+guard args.count >= 3, let device = IOBluetoothDevice(addressString: args[2]) else {
+  print("bad-address"); exit(2)
+}
+
+switch action {
+case "connect":
+  if device.isConnected() { print("connected"); exit(0) }
+  let result = device.openConnection()
+  let ok = waitFor(12) { device.isConnected() }
+  print(ok ? "connected" : "connect-failed:\\(result)")
+  exit(ok ? 0 : 3)
+case "disconnect":
+  if !device.isConnected() { print("disconnected"); exit(0) }
+  let result = device.closeConnection()
+  let ok = waitFor(8) { !device.isConnected() }
+  print(ok ? "disconnected" : "disconnect-failed:\\(result)")
+  exit(ok ? 0 : 3)
+case "pair":
+  if !device.isPaired() {
+    guard let pair = IOBluetoothDevicePair(device: device) else {
+      print("pair-unavailable"); exit(3)
+    }
+    let result = pair.start()
+    let paired = waitFor(30) { device.isPaired() }
+    if !paired { print("pair-failed:\\(result)"); exit(3) }
+  }
+  if !device.isConnected() { _ = device.openConnection() }
+  let ok = waitFor(12) { device.isConnected() }
+  print(ok ? "connected" : "paired")
+  exit(0)
+case "state":
+  print(device.isConnected() ? "connected" : "disconnected")
+  exit(0)
+default:
+  print("usage"); exit(2)
+}
+`;
+
+let macBtHelperPromise = null;
+function macBtHelper() {
+  if (macBtHelperPromise) return macBtHelperPromise;
+  macBtHelperPromise = (async () => {
+    const cacheDir = join(homedir(), "Library", "Caches", "Mac-and-chOS");
+    const srcPath = join(cacheDir, "bt-helper.swift");
+    const binPath = join(cacheDir, "bt-helper");
+    const hash = createHash("sha256").update(MAC_BT_SWIFT).digest("hex").slice(0, 16);
+    const stampPath = join(cacheDir, `bt-helper.${hash}.stamp`);
+    if (existsSync(binPath) && existsSync(stampPath)) return binPath;
+    const found = await run("/usr/bin/xcrun", ["--find", "swiftc"], 20000);
+    const swiftc = found.ok ? found.stdout.trim() : "";
+    if (!swiftc) return "";
+    await mkdir(cacheDir, { recursive: true }).catch(() => {});
+    await writeFile(srcPath, MAC_BT_SWIFT, "utf8").catch(() => {});
+    const built = await run(swiftc, ["-O", srcPath, "-o", binPath], 180000);
+    if (!built.ok) return "";
+    await writeFile(stampPath, hash, "utf8").catch(() => {});
+    return binPath;
+  })();
+  return macBtHelperPromise;
+}
+
+const BT_HELPER_MISSING =
+  "Connecting Bluetooth devices needs Apple's command-line tools on this Mac (free, one-time): open Terminal, run xcode-select --install, then try Connect again. Until then, connect from your Mac's Bluetooth menu — devices you connect there show here.";
+
+let btCache = { at: 0, state: null };
+async function bluetoothStateCached() {
+  if (process.env.MAC_AND_CHOS_BT_FIXTURE) return bluetoothState();
+  if (btCache.state && Date.now() - btCache.at < 5000) return btCache.state;
+  const state = await bluetoothState();
+  btCache = { at: Date.now(), state };
+  return state;
+}
 async function handleBluetoothDevice(req, res) {
   const body = await readBody(req).catch(() => null);
-  const action = ["connect", "disconnect", "forget"].includes(body?.action) ? body.action : "";
+  const action = ["connect", "disconnect", "forget", "pair"].includes(body?.action) ? body.action : "";
   const address = typeof body?.address === "string" ? body.address.trim() : "";
   if (!action || !BT_ADDRESS.test(address)) return json(res, 400, { ok: false, error: "A valid action and Bluetooth address are required." });
   if (!IS_MAC) {
-    if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, action, address });
+    if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, action, address, connected: action === "connect" || action === "pair" });
     if (IS_WIN) return json(res, 501, { ok: false, error: `Windows doesn't let apps ${action} Bluetooth devices directly — use Settings > Bluetooth & devices. Your paired devices are still listed here.` });
     return json(res, 501, { ok: false, error: "Bluetooth control only works on a Mac." });
   }
+  btCache = { at: 0, state: null };
+  const addr = address.replace(/-/g, ":");
+  if (action !== "forget") {
+    const helper = await macBtHelper();
+    if (helper) {
+      const r = await run(helper, [action, addr], action === "pair" ? 60000 : 30000);
+      const out = r.stdout.trim();
+      if (r.ok && (out === "connected" || out === "disconnected" || out === "paired")) {
+        return json(res, 200, { ok: true, action, address: addr, connected: out === "connected" });
+      }
+      return json(res, 500, {
+        ok: false,
+        error:
+          action === "connect"
+            ? "Couldn't connect — the device may be off, out of range, or connected to something else. If macOS asked for Bluetooth permission for Mac-and-chOS, allow it in System Settings > Privacy & Security > Bluetooth, then retry."
+            : action === "pair"
+              ? "Couldn't pair — put the device in pairing mode, keep it close, and retry. If macOS asked for Bluetooth permission for Mac-and-chOS, allow it in System Settings > Privacy & Security > Bluetooth."
+              : "Couldn't disconnect that device — try your Mac's Bluetooth menu.",
+        detail: out || r.stderr.trim(),
+      });
+    }
+  }
   const tool = blueutilPath();
-  if (!tool) return json(res, 501, { ok: false, error: "Connect/disconnect/forget needs blueutil on this Mac (brew install blueutil). Your paired devices are still listed." });
-  const flag = action === "connect" ? "--connect" : action === "disconnect" ? "--disconnect" : "--unpair";
-  const r = await run(tool, [flag, address.replace(/:/g, "-")], 30000);
+  if (!tool) {
+    if (action === "forget") {
+      return json(res, 501, { ok: false, error: "Forgetting a device needs your Mac's Bluetooth settings (System Settings > Bluetooth > Forget This Device) — macOS doesn't let Mac-and-chOS unpair it directly." });
+    }
+    return json(res, 501, { ok: false, error: BT_HELPER_MISSING });
+  }
+  const flag = action === "connect" || action === "pair" ? "--connect" : action === "disconnect" ? "--disconnect" : "--unpair";
+  const r = await run(tool, [flag, addr.replace(/:/g, "-")], 30000);
   if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || `Couldn't ${action} that device.` });
-  return json(res, 200, { ok: true });
+  return json(res, 200, { ok: true, action, address: addr, connected: action === "connect" || action === "pair" });
+}
+async function handleBluetoothScan(req, res) {
+  if (!IS_MAC) {
+    const fixture = await fixtureJson("MAC_AND_CHOS_BT_SCAN_FIXTURE");
+    if (fixture) return json(res, 200, fixture);
+    if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, devices: [] });
+    return json(res, 501, { ok: false, error: "Scanning for Bluetooth devices only works on a Mac." });
+  }
+  const helper = await macBtHelper();
+  if (!helper) return json(res, 501, { ok: false, error: BT_HELPER_MISSING });
+  const r = await run(helper, ["scan"], 30000);
+  if (!r.ok) {
+    return json(res, 500, {
+      ok: false,
+      error: "Couldn't scan for Bluetooth devices. If macOS asked for Bluetooth permission for Mac-and-chOS, allow it in System Settings > Privacy & Security > Bluetooth, then retry.",
+      detail: r.stdout.trim() || r.stderr.trim(),
+    });
+  }
+  const devices = r.stdout
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter((parts) => parts.length >= 2 && BT_ADDRESS.test(parts[0]))
+    .map(([address, name, paired, connected]) => ({
+      address,
+      name: (name ?? "").trim() || address,
+      paired: paired === "1",
+      connected: connected === "1",
+    }));
+  return json(res, 200, { ok: true, devices });
 }
 async function handleBluetoothPower(req, res) {
   const body = await readBody(req).catch(() => null);
@@ -746,8 +944,15 @@ async function handleBluetoothPower(req, res) {
     if (IS_WIN) return json(res, 501, { ok: false, error: "Windows doesn't let apps switch Bluetooth power — use Settings > Bluetooth & devices." });
     return json(res, 501, { ok: false, error: "Bluetooth power only works on a Mac." });
   }
+  btCache = { at: 0, state: null };
+  const helper = await macBtHelper();
+  if (helper) {
+    const r = await run(helper, ["power", body.on ? "1" : "0"], 20000);
+    if (r.ok) return json(res, 200, { ok: true, powered: body.on });
+    return json(res, 500, { ok: false, error: "Couldn't change Bluetooth power on this Mac — try your Mac's Bluetooth menu.", detail: r.stdout.trim() || r.stderr.trim() });
+  }
   const tool = blueutilPath();
-  if (!tool) return json(res, 501, { ok: false, error: "Bluetooth power needs blueutil on this Mac (brew install blueutil)." });
+  if (!tool) return json(res, 501, { ok: false, error: BT_HELPER_MISSING });
   const r = await run(tool, ["-p", body.on ? "1" : "0"], 30000);
   if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || "Couldn't change Bluetooth power." });
   return json(res, 200, { ok: true, powered: body.on });
@@ -807,29 +1012,82 @@ async function windowsWifiState() {
   }
   return { available: true, powered, current, networks };
 }
+const isRedactedSsid = (v) => /^<?redacted>?$/i.test(String(v ?? "").trim());
+let wifiCache = { at: 0, state: null };
 async function wifiState() {
-  let data = await fixtureJson("MAC_AND_CHOS_WIFI_FIXTURE");
+  // Fixtures: SPAirPortDataType-shaped JSON (parsed below), or
+  // { "__wifiState": {...} } for exact contract states (scan error,
+  // redacted SSIDs, empty) in off-Mac tests.
+  const fixture = await fixtureJson("MAC_AND_CHOS_WIFI_FIXTURE");
+  if (fixture?.__wifiState) return fixture.__wifiState;
+  if (!fixture && wifiCache.state && Date.now() - wifiCache.at < 8000) {
+    return wifiCache.state;
+  }
+  const state = await wifiStateUncached(fixture);
+  if (!fixture) wifiCache = { at: Date.now(), state };
+  return state;
+}
+async function wifiStateUncached(fixture) {
+  let data = fixture;
   let known = new Set();
+  let macCurrent = "";
+  let macPowered = null;
+  let scanError = "";
   if (!data) {
     if (IS_WIN) return windowsWifiState();
     if (!IS_MAC) return { available: false, powered: null, current: "", networks: [], error: "Wi-Fi bridge only works in the standalone app on a Mac or Windows PC." };
-    const r = await run("/usr/sbin/system_profiler", ["SPAirPortDataType", "-json"], 30000);
-    if (!r.ok) return { available: false, powered: null, current: "", networks: [], error: "Couldn't read this Mac's Wi-Fi networks." };
-    try { data = JSON.parse(r.stdout); } catch { return { available: false, powered: null, current: "", networks: [], error: "Couldn't parse Wi-Fi data." }; }
+    // system_profiler is the scan (other networks + signal/security);
+    // networksetup is the reliable current-network/power source and
+    // the fallback when the profiler scan fails or times out.
     const iface = await wifiInterface();
-    const pref = await run("/usr/sbin/networksetup", ["-listpreferredwirelessnetworks", iface], 15000);
-    known = new Set(pref.stdout.split("\n").slice(1).map((s) => s.trim()).filter(Boolean));
+    const [profiler, power, current, pref] = await Promise.all([
+      run("/usr/sbin/system_profiler", ["SPAirPortDataType", "-json"], 30000),
+      run("/usr/sbin/networksetup", ["-getairportpower", iface], 15000),
+      run("/usr/sbin/networksetup", ["-getairportnetwork", iface], 15000),
+      run("/usr/sbin/networksetup", ["-listpreferredwirelessnetworks", iface], 15000),
+    ]);
+    const powerMatch = power.stdout.match(/:\s*(On|Off)/i);
+    if (powerMatch) macPowered = /on/i.test(powerMatch[1]);
+    const currentMatch = current.stdout.match(/Current Wi-Fi Network:\s*(.+)/i);
+    if (currentMatch && !isRedactedSsid(currentMatch[1])) {
+      macCurrent = currentMatch[1].trim();
+    }
+    known = new Set(pref.stdout.split("\n").slice(1).map((x) => x.trim()).filter(Boolean));
+    if (profiler.ok) {
+      try { data = JSON.parse(profiler.stdout); } catch { scanError = "Couldn't parse this Mac's Wi-Fi scan."; }
+    } else {
+      scanError = "Couldn't scan for Wi-Fi networks on this Mac (system_profiler failed).";
+    }
+    if (!data) {
+      // Honest partial state: real power/current if we have them,
+      // no invented network list.
+      const networks = macCurrent
+        ? [{ ssid: macCurrent, rssi: null, secured: true, known: true }]
+        : [];
+      return {
+        available: macPowered !== null || Boolean(macCurrent),
+        powered: macPowered,
+        current: macCurrent,
+        networks,
+        error: scanError,
+        ssidsRedacted: isRedactedSsid(currentMatch?.[1]) || undefined,
+      };
+    }
   }
   const root = Array.isArray(data?.SPAirPortDataType) ? data.SPAirPortDataType[0] ?? {} : {};
   const ifaceInfo = Array.isArray(root.spairport_airport_interfaces) ? root.spairport_airport_interfaces[0] ?? {} : {};
   const status = String(ifaceInfo.spairport_status_information ?? ifaceInfo.spairport_airport_status ?? "");
-  const powered = status ? !/off/i.test(status) : null;
+  const powered = macPowered ?? (status ? !/off/i.test(status) : null);
   const currentInfo = ifaceInfo.spairport_current_network_information ?? null;
-  const current = currentInfo?._name ? String(currentInfo._name) : "";
+  let ssidsRedacted = false;
+  let current = currentInfo?._name ? String(currentInfo._name) : "";
+  if (isRedactedSsid(current)) { ssidsRedacted = true; current = ""; }
+  if (!current) current = macCurrent;
   const networks = [];
   const seen = new Set();
   const addNet = (n) => {
     const ssid = String(n?._name ?? n?.ssid ?? "");
+    if (isRedactedSsid(ssid)) { ssidsRedacted = true; return; }
     if (!ssid || seen.has(ssid)) return;
     seen.add(ssid);
     const security = String(n?.spairport_security_mode ?? n?.security ?? "");
@@ -842,7 +1100,29 @@ async function wifiState() {
   };
   if (currentInfo) addNet(currentInfo);
   for (const n of ifaceInfo.spairport_airport_other_local_wireless_networks ?? []) addNet(n);
-  return { available: true, powered, current, networks };
+  if (current && !seen.has(current)) {
+    networks.unshift({ ssid: current, rssi: null, secured: true, known: true });
+  }
+  // Powered on, associated (or networks exist in the scan) but every
+  // name withheld: that is macOS SSID redaction, not an empty room.
+  const otherCount = (ifaceInfo.spairport_airport_other_local_wireless_networks ?? []).length;
+  if (!ssidsRedacted && powered && networks.length === 0 && otherCount > 0) {
+    ssidsRedacted = true;
+  }
+  return {
+    available: true,
+    powered,
+    current,
+    networks,
+    ...(scanError ? { error: scanError } : {}),
+    ...(ssidsRedacted
+      ? {
+          ssidsRedacted: true,
+          error:
+            "macOS withheld Wi-Fi network names. Newer macOS redacts SSIDs for programs without Location Services permission.",
+        }
+      : {}),
+  };
 }
 async function handleJoinWifi(req, res) {
   const body = await readBody(req).catch(() => null);
@@ -887,6 +1167,7 @@ async function handleJoinWifi(req, res) {
   if (password) args.push(password); // used once, never stored or logged
   const r = await run("/usr/sbin/networksetup", args, 60000);
   if (!r.ok || /error|failed/i.test(r.stdout)) return json(res, 500, { ok: false, error: "Couldn't join that network. Check the password and try again." });
+  wifiCache = { at: 0, state: null };
   return json(res, 200, { ok: true, current: ssid });
 }
 async function handleWifiPower(req, res) {
@@ -917,6 +1198,7 @@ async function handleWifiPower(req, res) {
   const iface = await wifiInterface();
   const r = await run("/usr/sbin/networksetup", ["-setairportpower", iface, body.on ? "on" : "off"], 30000);
   if (!r.ok) return json(res, 500, { ok: false, error: r.stderr.trim() || "Couldn't change Wi-Fi power." });
+  wifiCache = { at: 0, state: null };
   return json(res, 200, { ok: true, powered: body.on });
 }
 
@@ -1904,9 +2186,10 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/api/web-search") return await handleWebSearch(url, res);
     if (req.method === "POST" && path === "/send-imessage") return await handleSendIMessage(req, res);
     if (req.method === "POST" && path === "/send-mail") return await handleSendMail(req, res);
-    if (req.method === "GET" && path === "/api/bluetooth-devices") return json(res, 200, await bluetoothState());
+    if (req.method === "GET" && path === "/api/bluetooth-devices") return json(res, 200, await bluetoothStateCached());
     if (req.method === "POST" && path === "/bluetooth-device") return await handleBluetoothDevice(req, res);
     if (req.method === "POST" && path === "/bluetooth-power") return await handleBluetoothPower(req, res);
+    if (req.method === "POST" && path === "/bluetooth-scan") return await handleBluetoothScan(req, res);
     if (req.method === "GET" && path === "/api/wifi-networks") return json(res, 200, await wifiState());
     if (req.method === "POST" && path === "/join-wifi") return await handleJoinWifi(req, res);
     if (req.method === "POST" && path === "/wifi-power") return await handleWifiPower(req, res);
@@ -1921,6 +2204,18 @@ const server = createServer(async (req, res) => {
   } catch (err) {
     return json(res, 500, { ok: false, error: String(err?.message ?? err) });
   }
+});
+
+// Bun's node:http masks every listen failure as "Failed to start
+// server. Is port 5181 in use?" — log the real code/errno so the
+// .app log says whether the port was taken or the bind was denied.
+server.on("error", (err) => {
+  console.error(
+    `Mac-and-chOS server failed to listen on 127.0.0.1:${PORT}: ` +
+      `code=${err?.code ?? "?"} errno=${err?.errno ?? "?"} ` +
+      `syscall=${err?.syscall ?? "?"} message=${err?.message ?? err}`,
+  );
+  process.exit(1);
 });
 
 server.listen(PORT, "127.0.0.1", () => {

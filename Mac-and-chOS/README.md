@@ -83,10 +83,18 @@ present — the window says so plainly and still shows the app, its
 running state, and its controls. Local apps are never pinned in the
 Dock inside Mac-and-chOS. (The Muse space cannot scan your physical
 Mac; there, importing the sync-script file is the fallback, and local
-apps open in-window with their web version.) Bluetooth lists this Mac's already-paired
-devices (connect/disconnect/forget and radio power use blueutil if
-installed: `brew install blueutil`), and Wi-Fi lists and joins this
-Mac's real networks (passwords are used once and never stored).
+apps open in-window with their web version.) Bluetooth lists this Mac's already-paired devices and Connect /
+Disconnect / Pair / radio power really control them on the Mac
+through a small built-in helper Mac-and-chOS compiles once with
+Apple's command-line tools — no Homebrew or blueutil needed (if the
+tools are missing, the panel says to run `xcode-select --install`
+once; macOS may ask for Bluetooth permission for Mac-and-chOS).
+Wi-Fi lists and joins this Mac's real networks (passwords are used
+once and never stored) — there is no placeholder network list: if
+the scan fails, or newer macOS withholds network names until
+Location Services is allowed for Mac-and-chOS (System Settings >
+Privacy & Security > Location Services), the panel says so with a
+Retry button instead of inventing networks.
 Messages and Mail can also send through
 the real Messages/Mail apps on your Mac (each send needs your click;
 macOS may ask for Automation permission the first time). The server
@@ -159,6 +167,15 @@ lives inside the app), so it keeps working wherever you put it.
 3. The desktop keeps running in the background so reopening is
    instant. To stop it, double-click **`Stop Mac-and-chOS.command`**
    in this folder.
+   - The app starts its server as a per-user launch agent
+     (`com.brianleviinalaska.mac-and-chos.server`, files in
+     `~/Library/Application Support/Mac-and-chOS/`), so it survives
+     the app click and never races a second copy onto port 5181.
+     If it ever says it could not start, the dialog names the
+     program holding the port, and `~/Library/Logs/Mac-and-chOS.log`
+     has the real error. macOS may also ask once to allow
+     Mac-and-chOS to find devices on your local network — that is
+     just its check of the local 127.0.0.1 server; allow it.
 
 Mac-and-chOS itself never appears in the Dock **inside** Mac-and-chOS
 (or its Launchpad/Applications/Spotlight): the app and logo are for

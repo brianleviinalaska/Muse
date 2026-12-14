@@ -26,8 +26,16 @@
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Mac-and-chOS runs its desktop on this Mac at 127.0.0.1:5181 and checks that local server before opening it in your browser.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>Mac-and-chOS shows your Mac's real Wi-Fi networks; newer macOS only shares Wi-Fi network names with programs allowed Location Services.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Mac-and-chOS shows your Mac's real Wi-Fi networks; newer macOS only shares Wi-Fi network names with programs allowed Location Services.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Mac-and-chOS connects and disconnects your Mac's paired Bluetooth devices from its Control Center and Settings.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

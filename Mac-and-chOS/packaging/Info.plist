@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Mac-and-chOS</string>
+	<key>CFBundleExecutable</key>
+	<string>Mac-and-chOS</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.brianleviinalaska.mac-and-chos</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Mac-and-chOS</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Mac-and-chOS runs its desktop on this Mac at 127.0.0.1:5181 and checks that local server before opening it in your browser.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>Mac-and-chOS shows your Mac's real Wi-Fi networks; newer macOS only shares Wi-Fi network names with programs allowed Location Services.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Mac-and-chOS shows your Mac's real Wi-Fi networks; newer macOS only shares Wi-Fi network names with programs allowed Location Services.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Mac-and-chOS connects and disconnects your Mac's paired Bluetooth devices from its Control Center and Settings.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

@@ -1037,7 +1037,9 @@ function WifiPane({ os }: { os: AppProps["os"] }) {
           label="Wi-Fi"
           sub={
             on
-              ? `Connected to ${currentWifiNetwork(os)}`
+              ? currentWifiNetwork(os)
+                ? `Connected to ${currentWifiNetwork(os)}`
+                : "Not connected"
               : "Off — Safari and Weather are offline"
           }
         >
@@ -1069,9 +1071,11 @@ function WifiPane({ os }: { os: AppProps["os"] }) {
         for your account. Secured networks ask for a password the
         first time; known networks join directly. Passwords are never
         stored. In the standalone app on your Mac this lists your
-        Mac's real Wi-Fi networks and joins them for real; in this
-        space these are Mac-and-chOS networks, and turning Wi-Fi off
-        takes Safari and Weather offline.
+        Mac's real Wi-Fi networks and joins them for real — if macOS
+        withholds network names, allow Location Services for
+        Mac-and-chOS in Privacy &amp; Security. Here in the space a
+        browser can't scan, so no networks are listed; turning
+        Wi-Fi off takes Safari and Weather offline.
       </p>
     </>
   );
@@ -1166,7 +1170,7 @@ function NetworkPane({
       <Group>
         <Row
           label="Wi-Fi"
-          sub={on("wifi") ? `Connected to ${currentWifiNetwork(os)}` : "Off"}
+          sub={on("wifi") ? (currentWifiNetwork(os) ? `Connected to ${currentWifiNetwork(os)}` : "Not connected") : "Off"}
           onClick={() => goPane("wifi")}
         >
           <span className={`h-2.5 w-2.5 rounded-full ${on("wifi") ? "bg-[#34c759]" : "bg-[#ff453a]"}`} />
