@@ -1,30 +1,40 @@
-// Mac-and-chOS standalone server — runs only on Brian's own Mac.
+// Mac-and-chOS standalone server — runs only on Brian's own computer
+// (Mac or Windows; same desktop either way).
 //
 // Serves the built desktop (dist/) on 127.0.0.1:5181 and provides the
 // local bridges the desktop expects when running standalone:
-//   GET  /local-apps.json, /api/local-apps  scan /Applications (+ ~/Applications,
-//                                           /System/Applications) so the apps
-//                                           screen auto-reflects this Mac
-//   POST /launch-app      {name, path}      launch a real app (open -a);
+//   GET  /local-apps.json, /api/local-apps  scan this computer's real apps
+//                                           (/Applications on a Mac, Start
+//                                           Menu shortcuts on Windows) so the
+//                                           apps screen auto-reflects it
+//   GET  /api/host-info                     {platform} darwin / win32 / …
+//   POST /launch-app      {name, path}      launch a real app;
 //                                           name/path must match the scanned list
 //   GET  /api/messages-bridge               {available} real Messages sending
 //   POST /send-imessage   {to, text}        AppleScript to the Messages app
 //   GET  /api/mail-bridge                   {available} real Mail sending
 //   POST /send-mail       {to, subject, body} AppleScript to the Mail app
-//   GET  /api/bluetooth-devices             paired devices (system_profiler)
-//   POST /bluetooth-device {action,address} connect/disconnect/forget (blueutil)
-//   POST /bluetooth-power  {on}             radio on/off (blueutil)
+//   GET  /api/bluetooth-devices             paired devices (system_profiler
+//                                           on a Mac, PnP devices on Windows)
+//   POST /bluetooth-device {action,address} connect/disconnect/forget
+//                                           (blueutil on a Mac; on Windows
+//                                           this points at Windows Settings)
+//   POST /bluetooth-power  {on}             radio on/off (blueutil on a Mac)
 //   GET  /api/wifi-networks                 real networks + current SSID
-//   POST /join-wifi        {ssid,password?} networksetup; password never stored
-//   POST /wifi-power       {on}             networksetup -setairportpower
+//                                           (networksetup / netsh wlan)
+//   POST /join-wifi        {ssid,password?} password used once, never stored
+//   POST /wifi-power       {on}             radio on/off (Windows may need
+//                                           an administrator window)
 //   GET  /api/spotify-bridge                {available} real Spotify app control
-//   POST /api/spotify-control {action,uri?} AppleScript to the Spotify app;
-//                                           play always resets position to 0:00
+//   POST /api/spotify-control {action,uri?} AppleScript on a Mac; spotify:
+//                                           URI + media keys on Windows;
+//                                           play always starts at 0:00
 //   POST /api/register-session {token,email}  remember a signed-in account
 //                                           (hash only) for owner gating
 //   GET  /api/spotify-library               Brian's bundled library, owner
 //                                           account only (personal/ in ZIP)
-//   GET  /api/app-icon?path=<.app>          real app icon PNG (.icns via sips)
+//   GET  /api/app-icon?path=<app>           real app icon PNG (.icns via sips
+//                                           on a Mac, shortcut icon on Windows)
 //   GET  /api/messages-history              real iMessage history (chat.db)
 //   GET  /api/mail-history                  real Mail history (AppleScript)
 //   GET  /api/full-track?title&artist&durationMs
@@ -40,22 +50,28 @@
 // sending is used — that prompt is expected.
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, normalize } from "node:path";
+import { delimiter, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DIST = join(ROOT, "dist");
 const PORT = 5181;
 const IS_MAC = process.platform === "darwin";
-// Test hook: MAC_AND_CHOS_APPS_DIRS="/tmp/FakeApps" overrides scan folders.
+const IS_WIN = process.platform === "win32";
+// Test hook: MAC_AND_CHOS_APPS_DIRS overrides scan folders (path-delimited).
 const APP_DIRS = process.env.MAC_AND_CHOS_APPS_DIRS
-  ? process.env.MAC_AND_CHOS_APPS_DIRS.split(":").filter(Boolean)
-  : ["/Applications", join(homedir(), "Applications"), "/System/Applications"];
+  ? process.env.MAC_AND_CHOS_APPS_DIRS.split(delimiter).filter(Boolean)
+  : IS_WIN
+    ? [
+        join(process.env.ProgramData ?? "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs"),
+        join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs"),
+      ]
+    : ["/Applications", join(homedir(), "Applications"), "/System/Applications"];
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -74,23 +90,39 @@ const MIME = {
 };
 
 async function scanApps() {
+  // Mac: .app bundles at the top of the Applications folders (as
+  // before). Windows: .lnk shortcuts anywhere under the Start Menu
+  // Programs folders, skipping uninstallers. Both feed the same
+  // Launchpad list; the desktop itself is identical either way.
   const apps = [];
   const seen = new Set();
-  for (const folder of APP_DIRS) {
-    let names;
+  const add = (name, path, skipUninstallers = false) => {
+    const clean = name.trim();
+    if (!clean || seen.has(clean.toLowerCase())) return;
+    if (skipUninstallers && /uninstall/i.test(clean)) return;
+    seen.add(clean.toLowerCase());
+    apps.push({ name: clean, path });
+  };
+  const walk = async (folder, depth) => {
+    let entries;
     try {
-      names = await readdir(folder);
+      entries = await readdir(folder, { withFileTypes: true });
     } catch {
-      continue;
+      return;
     }
-    for (const name of names.sort((a, b) => a.localeCompare(b))) {
-      if (!name.toLowerCase().endsWith(".app")) continue;
-      const clean = name.slice(0, -4).trim();
-      if (!clean || seen.has(clean.toLowerCase())) continue;
-      seen.add(clean.toLowerCase());
-      apps.push({ name: clean, path: join(folder, name) });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".app") && depth === 0) {
+        add(entry.name.slice(0, -4), join(folder, entry.name));
+      } else if (lower.endsWith(".lnk")) {
+        add(entry.name.slice(0, -4), join(folder, entry.name), true);
+      } else if (entry.isDirectory() && !lower.endsWith(".app") && depth < 6) {
+        await walk(join(folder, entry.name), depth + 1);
+      }
     }
-  }
+  };
+  for (const folder of APP_DIRS) await walk(folder, 0);
   return apps;
 }
 
@@ -127,9 +159,9 @@ function readBody(req) {
   });
 }
 
-function run(file, args, timeoutMs = 30000) {
+function run(file, args, timeoutMs = 30000, env) {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+    execFile(file, args, { timeout: timeoutMs, env: env ? { ...process.env, ...env } : undefined }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
         stdout: String(stdout ?? ""),
@@ -139,14 +171,26 @@ function run(file, args, timeoutMs = 30000) {
   });
 }
 
+// Windows: run a fixed PowerShell script. Values from requests are
+// passed through environment variables, never interpolated into the
+// script text, so nothing a request contains can become a command.
+function powershell(script, timeoutMs = 30000, env) {
+  return run(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    timeoutMs,
+    env,
+  );
+}
+
 // Escape a JS string for embedding in an AppleScript double-quoted literal.
 function asString(value) {
   return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]+/g, "\\n")}"`;
 }
 
 async function handleLaunch(req, res) {
-  if (!IS_MAC && !process.env.MAC_AND_CHOS_APPS_DIRS) {
-    return json(res, 501, { ok: false, error: "Launching real apps only works on a Mac." });
+  if (!IS_MAC && !IS_WIN && !process.env.MAC_AND_CHOS_APPS_DIRS) {
+    return json(res, 501, { ok: false, error: "Launching real apps only works in the standalone app on a Mac or Windows PC." });
   }
   const body = await readBody(req).catch(() => null);
   const name = typeof body?.name === "string" ? body.name.trim() : "";
@@ -156,13 +200,22 @@ async function handleLaunch(req, res) {
     (a) => a.name.toLowerCase() === name.toLowerCase() && (!path || a.path === path),
   );
   if (!match) {
-    return json(res, 404, { ok: false, error: `"${name}" was not found in this Mac's Applications folders.` });
+    return json(res, 404, {
+      ok: false,
+      error: IS_WIN
+        ? `"${name}" was not found in this PC's Start Menu.`
+        : `"${name}" was not found in this Mac's Applications folders.`,
+    });
   }
-  if (!IS_MAC) {
-    // Test mode (fake Applications dir off-Mac): validate only.
+  if (!IS_MAC && !IS_WIN) {
+    // Test mode (fake app dir off-Mac/Windows): validate only.
     return json(res, 200, { ok: true, launched: match.name, testMode: true });
   }
-  const result = await run("/usr/bin/open", ["-a", match.path]);
+  const result = IS_WIN
+    ? await powershell("Start-Process -FilePath $env:MAC_AND_CHOS_LAUNCH_PATH", 30000, {
+        MAC_AND_CHOS_LAUNCH_PATH: match.path,
+      })
+    : await run("/usr/bin/open", ["-a", match.path]);
   if (!result.ok) {
     return json(res, 500, { ok: false, error: result.stderr.trim() || `Couldn't launch ${match.name}.` });
   }
@@ -170,7 +223,7 @@ async function handleLaunch(req, res) {
 }
 
 async function handleSendIMessage(req, res) {
-  if (!IS_MAC) return json(res, 501, { ok: false, error: "iMessage sending only works on a Mac." });
+  if (!IS_MAC) return json(res, 501, { ok: false, error: IS_WIN ? "iMessage sending needs the Messages app on a Mac — there is no Messages app on Windows, so this stays local here." : "iMessage sending only works on a Mac." });
   const body = await readBody(req).catch(() => null);
   const to = typeof body?.to === "string" ? body.to.trim() : "";
   const text = typeof body?.text === "string" ? body.text : "";
@@ -196,7 +249,7 @@ async function handleSendIMessage(req, res) {
 }
 
 async function handleSendMail(req, res) {
-  if (!IS_MAC) return json(res, 501, { ok: false, error: "Mail sending only works on a Mac." });
+  if (!IS_MAC) return json(res, 501, { ok: false, error: IS_WIN ? "Sending through the real Mail app only works on a Mac. On Windows this mailbox is local — use “Send with Mail app” to send from your own mail app." : "Mail sending only works on a Mac." });
   const body = await readBody(req).catch(() => null);
   const to = typeof body?.to === "string" ? body.to.trim() : "";
   const subject = typeof body?.subject === "string" ? body.subject : "";
@@ -241,10 +294,50 @@ function parseBattery(v) {
   if (typeof v === "string") { const n = parseInt(v, 10); if (Number.isFinite(n)) return Math.max(0, Math.min(100, n)); }
   return null;
 }
+async function windowsBluetoothState() {
+  // Paired devices from Windows' own PnP list. Status "OK" means the
+  // device is present/connected; paired-but-away devices report
+  // "Unknown". The address rides in the instance id (DEV_<12 hex>).
+  const script = [
+    "$rows = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue |",
+    "  Where-Object { $_.FriendlyName } |",
+    "  Select-Object FriendlyName, Status, InstanceId;",
+    "ConvertTo-Json -InputObject @($rows) -Compress",
+  ].join(" ");
+  const r = await powershell(script, 30000);
+  if (!r.ok) return { available: false, powered: null, devices: [], error: "Couldn't read this PC's Bluetooth devices." };
+  let rows;
+  try { rows = JSON.parse(r.stdout || "[]"); } catch { return { available: false, powered: null, devices: [], error: "Couldn't parse Bluetooth data." }; }
+  if (!Array.isArray(rows)) rows = rows ? [rows] : [];
+  const devices = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const name = String(row?.FriendlyName ?? "").trim();
+    const instance = String(row?.InstanceId ?? "");
+    // The radio/adapter itself and its enumerator aren't paired devices.
+    if (!name || /bluetooth.*(adapter|radio|enumerator)|enumerator/i.test(name)) continue;
+    const hex = instance.match(/DEV_([0-9A-Fa-f]{12})/)?.[1] ?? "";
+    const address = hex ? hex.toUpperCase().match(/../g).join(":") : "";
+    const key = (address || name).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    devices.push({
+      id: address || `win:${name}`,
+      address,
+      name,
+      kind: "",
+      minorType: "",
+      connected: String(row?.Status ?? "") === "OK",
+      battery: null,
+    });
+  }
+  return { available: true, powered: null, devices };
+}
 async function bluetoothState() {
   let data = await fixtureJson("MAC_AND_CHOS_BT_FIXTURE");
   if (!data) {
-    if (!IS_MAC) return { available: false, powered: null, devices: [], error: "Bluetooth bridge only works on a Mac." };
+    if (IS_WIN) return windowsBluetoothState();
+    if (!IS_MAC) return { available: false, powered: null, devices: [], error: "Bluetooth bridge only works in the standalone app on a Mac or Windows PC." };
     const r = await run("/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"], 30000);
     if (!r.ok) return { available: false, powered: null, devices: [], error: "Couldn't read this Mac's Bluetooth devices." };
     try { data = JSON.parse(r.stdout); } catch { return { available: false, powered: null, devices: [], error: "Couldn't parse Bluetooth data." }; }
@@ -286,6 +379,7 @@ async function handleBluetoothDevice(req, res) {
   if (!action || !BT_ADDRESS.test(address)) return json(res, 400, { ok: false, error: "A valid action and Bluetooth address are required." });
   if (!IS_MAC) {
     if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, action, address });
+    if (IS_WIN) return json(res, 501, { ok: false, error: `Windows doesn't let apps ${action} Bluetooth devices directly — use Settings > Bluetooth & devices. Your paired devices are still listed here.` });
     return json(res, 501, { ok: false, error: "Bluetooth control only works on a Mac." });
   }
   const tool = blueutilPath();
@@ -300,6 +394,7 @@ async function handleBluetoothPower(req, res) {
   if (typeof body?.on !== "boolean") return json(res, 400, { ok: false, error: "on (boolean) is required." });
   if (!IS_MAC) {
     if (process.env.MAC_AND_CHOS_BT_FIXTURE) return json(res, 200, { ok: true, testMode: true, powered: body.on });
+    if (IS_WIN) return json(res, 501, { ok: false, error: "Windows doesn't let apps switch Bluetooth power — use Settings > Bluetooth & devices." });
     return json(res, 501, { ok: false, error: "Bluetooth power only works on a Mac." });
   }
   const tool = blueutilPath();
@@ -318,11 +413,57 @@ function parseSignal(v) {
   const m = String(v ?? "").match(/-?\d+/);
   return m ? parseInt(m[0], 10) : null;
 }
+async function windowsWifiState() {
+  // netsh wlan: interfaces (current SSID + state), networks (visible
+  // SSIDs with signal/authentication), profiles (known networks).
+  const [ifaceR, netsR, profR] = await Promise.all([
+    run("netsh.exe", ["wlan", "show", "interfaces"], 20000),
+    run("netsh.exe", ["wlan", "show", "networks", "mode=bssid"], 20000),
+    run("netsh.exe", ["wlan", "show", "profiles"], 20000),
+  ]);
+  if (!ifaceR.ok && !netsR.ok) {
+    return { available: false, powered: null, current: "", networks: [], error: "Couldn't read this PC's Wi-Fi networks." };
+  }
+  const field = (text, label) => {
+    const m = text.match(new RegExp(`^\\s*${label}\\s*:\\s*(.+)$`, "im"));
+    return m ? m[1].trim() : "";
+  };
+  const state = field(ifaceR.stdout, "State");
+  const powered = state ? /^(connected|associating|authenticating|discovering)/i.test(state) : null;
+  const current = field(ifaceR.stdout, "SSID");
+  const known = new Set(
+    [...profR.stdout.matchAll(/:\s*(.+)$/gm)].map((m) => m[1].trim()).filter(Boolean),
+  );
+  const networks = [];
+  const seen = new Set();
+  const addNet = (ssid, signalPct, authentication) => {
+    if (!ssid || seen.has(ssid)) return;
+    seen.add(ssid);
+    // netsh signal is a percentage; the desktop expects dBm-ish rssi.
+    const pct = Number.parseInt(signalPct, 10);
+    networks.push({
+      ssid,
+      rssi: Number.isFinite(pct) ? Math.round(pct / 2) - 100 : null,
+      secured: authentication ? !/open/i.test(authentication) : true,
+      known: known.has(ssid) || ssid === current,
+    });
+  };
+  if (current) addNet(current, field(ifaceR.stdout, "Signal"), field(ifaceR.stdout, "Authentication"));
+  // Each visible network is an "SSID n : name" block followed by
+  // Authentication / Signal lines.
+  const blocks = netsR.stdout.split(/^SSID \d+\s*:\s*/m).slice(1);
+  for (const block of blocks) {
+    const ssid = (block.split("\n")[0] ?? "").trim();
+    addNet(ssid, field(block, "Signal"), field(block, "Authentication"));
+  }
+  return { available: true, powered, current, networks };
+}
 async function wifiState() {
   let data = await fixtureJson("MAC_AND_CHOS_WIFI_FIXTURE");
   let known = new Set();
   if (!data) {
-    if (!IS_MAC) return { available: false, powered: null, current: "", networks: [], error: "Wi-Fi bridge only works on a Mac." };
+    if (IS_WIN) return windowsWifiState();
+    if (!IS_MAC) return { available: false, powered: null, current: "", networks: [], error: "Wi-Fi bridge only works in the standalone app on a Mac or Windows PC." };
     const r = await run("/usr/sbin/system_profiler", ["SPAirPortDataType", "-json"], 30000);
     if (!r.ok) return { available: false, powered: null, current: "", networks: [], error: "Couldn't read this Mac's Wi-Fi networks." };
     try { data = JSON.parse(r.stdout); } catch { return { available: false, powered: null, current: "", networks: [], error: "Couldn't parse Wi-Fi data." }; }
@@ -359,9 +500,38 @@ async function handleJoinWifi(req, res) {
   const ssid = typeof body?.ssid === "string" ? body.ssid.trim() : "";
   const password = typeof body?.password === "string" ? body.password : "";
   if (!ssid || ssid.length > 64 || password.length > 128) return json(res, 400, { ok: false, error: "A valid network name is required." });
-  if (!IS_MAC) {
+  if (!IS_MAC && !IS_WIN) {
     if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, current: ssid });
-    return json(res, 501, { ok: false, error: "Joining Wi-Fi only works on a Mac." });
+    return json(res, 501, { ok: false, error: "Joining Wi-Fi only works in the standalone app on a Mac or Windows PC." });
+  }
+  if (IS_WIN) {
+    if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, current: ssid });
+    // Known network: connect by saved profile. New secured network:
+    // hand netsh a one-time profile file (password inside), connect,
+    // then delete the file — the password is never kept by us.
+    let r = await run("netsh.exe", ["wlan", "connect", `name=${ssid}`, `ssid=${ssid}`], 60000);
+    if (!r.ok || /not available|no profile|failed/i.test(r.stdout)) {
+      if (!password) {
+        return json(res, 500, { ok: false, error: "Couldn't join that network. If it's new to this PC, enter its password and try again." });
+      }
+      const xmlEscape = (v) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const ssidHex = [...Buffer.from(ssid, "utf8")].map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+      const profile = `<?xml version="1.0"?>\n<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1"><name>${xmlEscape(ssid)}</name><SSIDConfig><SSID><hex>${ssidHex}</hex><name>${xmlEscape(ssid)}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>${xmlEscape(password)}</keyMaterial></sharedKey></security></MSM></WLANProfile>`;
+      const tmp = join(tmpdir(), `mac-and-chos-wifi-${createHash("sha256").update(ssid).digest("hex").slice(0, 12)}.xml`);
+      try {
+        await writeFile(tmp, profile, { mode: 0o600 });
+        const add = await run("netsh.exe", ["wlan", "add", "profile", `filename=${tmp}`], 30000);
+        if (!add.ok) return json(res, 500, { ok: false, error: "Couldn't join that network. Check the password and try again." });
+        r = await run("netsh.exe", ["wlan", "connect", `name=${ssid}`, `ssid=${ssid}`], 60000);
+      } finally {
+        await writeFile(tmp, "").catch(() => {});
+        await unlink(tmp).catch(() => {});
+      }
+      if (!r.ok || /failed|not available/i.test(r.stdout)) {
+        return json(res, 500, { ok: false, error: "Couldn't join that network. Check the password and try again." });
+      }
+    }
+    return json(res, 200, { ok: true, current: ssid });
   }
   const iface = await wifiInterface();
   const args = ["-setairportnetwork", iface, ssid];
@@ -373,9 +543,27 @@ async function handleJoinWifi(req, res) {
 async function handleWifiPower(req, res) {
   const body = await readBody(req).catch(() => null);
   if (typeof body?.on !== "boolean") return json(res, 400, { ok: false, error: "on (boolean) is required." });
-  if (!IS_MAC) {
+  if (!IS_MAC && !IS_WIN) {
     if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, powered: body.on });
-    return json(res, 501, { ok: false, error: "Wi-Fi power only works on a Mac." });
+    return json(res, 501, { ok: false, error: "Wi-Fi power only works in the standalone app on a Mac or Windows PC." });
+  }
+  if (IS_WIN) {
+    if (process.env.MAC_AND_CHOS_WIFI_FIXTURE) return json(res, 200, { ok: true, testMode: true, powered: body.on });
+    const ifaceR = await run("netsh.exe", ["wlan", "show", "interfaces"], 20000);
+    const nameMatch = ifaceR.stdout.match(/^\s*Name\s*:\s*(.+)$/im);
+    const ifaceName = nameMatch ? nameMatch[1].trim() : "Wi-Fi";
+    const r = await run(
+      "netsh.exe",
+      ["interface", "set", "interface", `name=${ifaceName}`, `admin=${body.on ? "enabled" : "disabled"}`],
+      30000,
+    );
+    if (!r.ok) {
+      return json(res, 501, {
+        ok: false,
+        error: "Windows needs an administrator window to switch Wi-Fi power — use Settings > Network & internet, or restart Mac-and-chOS as administrator.",
+      });
+    }
+    return json(res, 200, { ok: true, powered: body.on });
   }
   const iface = await wifiInterface();
   const r = await run("/usr/sbin/networksetup", ["-setairportpower", iface, body.on ? "on" : "off"], 30000);
@@ -429,6 +617,29 @@ async function handleAppIcon(url, res) {
   const apps = await scanApps();
   const match = apps.find((a) => a.path === path);
   if (!match) { res.writeHead(404); return res.end("Unknown app"); }
+  if (IS_WIN) {
+    const cacheDir = join(tmpdir(), "mac-and-chos-icons");
+    await mkdir(cacheDir, { recursive: true }).catch(() => {});
+    const cacheFile = join(cacheDir, `${createHash("sha256").update(match.path).digest("hex")}.png`);
+    const serveCached = async () => {
+      const data = await readFile(cacheFile);
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+      return res.end(data);
+    };
+    if (existsSync(cacheFile)) return serveCached();
+    const script = [
+      "Add-Type -AssemblyName System.Drawing;",
+      "$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:MAC_AND_CHOS_ICON_PATH);",
+      "if ($icon) { $bmp = $icon.ToBitmap(); $bmp.Save($env:MAC_AND_CHOS_ICON_OUT, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); $icon.Dispose() }",
+    ].join(" ");
+    const r = await powershell(script, 30000, {
+      MAC_AND_CHOS_ICON_PATH: match.path,
+      MAC_AND_CHOS_ICON_OUT: cacheFile,
+    });
+    if (r.ok && existsSync(cacheFile)) return serveCached();
+    res.writeHead(404);
+    return res.end("No icon");
+  }
   const resources = join(match.path, "Contents", "Resources");
   let names = [];
   try { names = await readdir(resources); } catch { /* no Resources */ }
@@ -473,7 +684,7 @@ async function handleAppIcon(url, res) {
 async function handleMessagesHistory(res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MESSAGES_FIXTURE");
   if (fixture) return json(res, 200, fixture);
-  if (!IS_MAC) return json(res, 200, { available: false, threads: [], error: "Real iMessage history only works in the standalone app on your Mac." });
+  if (!IS_MAC) return json(res, 200, { available: false, threads: [], error: IS_WIN ? "Real iMessage history needs the Messages app on a Mac — there is no Messages app on Windows, so Messages stays local here." : "Real iMessage history only works in the standalone app on your Mac." });
   const db = join(homedir(), "Library", "Messages", "chat.db");
   const sql = [
     "SELECT c.ROWID, COALESCE(c.display_name,''), COALESCE(h.id,''),",
@@ -515,7 +726,7 @@ async function handleMessagesHistory(res) {
 async function handleMailHistory(res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MAIL_FIXTURE");
   if (fixture) return json(res, 200, fixture);
-  if (!IS_MAC) return json(res, 200, { available: false, messages: [], error: "Real Mail history only works in the standalone app on your Mac." });
+  if (!IS_MAC) return json(res, 200, { available: false, messages: [], error: IS_WIN ? "Real Mail history comes from the Mail app on a Mac. On Windows this mailbox is local only." : "Real Mail history only works in the standalone app on your Mac." });
   // AppleScript: recent messages from Inbox/Sent/Drafts/Trash of the
   // first account, tab-delimited with unit/record separators escaped.
   const script = `
@@ -567,7 +778,7 @@ end tell`;
 async function spotifyBridgeState() {
   const apps = await scanApps();
   const found = apps.some((a) => a.name.toLowerCase() === "spotify");
-  return { available: found && (IS_MAC || Boolean(process.env.MAC_AND_CHOS_APPS_DIRS)), app: "Spotify" };
+  return { available: found && (IS_MAC || IS_WIN || Boolean(process.env.MAC_AND_CHOS_APPS_DIRS)), app: "Spotify" };
 }
 async function handleSpotifyControl(req, res) {
   const body = await readBody(req).catch(() => null);
@@ -581,11 +792,35 @@ async function handleSpotifyControl(req, res) {
   }
   const bridge = await spotifyBridgeState();
   if (!bridge.available) {
-    return json(res, 501, { ok: false, error: "The Spotify app wasn't found on this Mac." });
+    return json(res, 501, { ok: false, error: IS_WIN ? "The Spotify app wasn't found on this PC." : "The Spotify app wasn't found on this Mac." });
   }
-  if (!IS_MAC) {
-    // Test mode (fake Applications dir off-Mac): validate only.
+  if (!IS_MAC && !IS_WIN) {
+    // Test mode (fake app dir off-Mac/Windows): validate only.
     return json(res, 200, { ok: true, testMode: true, action, uri, position: 0 });
+  }
+  if (IS_WIN) {
+    // Play a specific track through its spotify: URI (starts at 0:00);
+    // transport through the same media keys a keyboard sends.
+    if (action === "play" && uri) {
+      const r = await powershell("Start-Process $env:MAC_AND_CHOS_SPOTIFY_URI", 30000, {
+        MAC_AND_CHOS_SPOTIFY_URI: uri,
+      });
+      if (!r.ok) return json(res, 500, { ok: false, error: "Spotify refused the command. Open Spotify once, then try again." });
+      return json(res, 200, { ok: true, action, uri, position: 0 });
+    }
+    if (action === "seek0") {
+      return json(res, 501, { ok: false, error: "Restarting a track in the Spotify app isn't available on Windows — play it again to start from 0:00." });
+    }
+    const vk = { play: 0xb3, pause: 0xb3, playpause: 0xb3, next: 0xb0, previous: 0xb1 }[action];
+    const script = [
+      "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo);' -Name MacAndChosKeys -Namespace MacAndChos;",
+      `$vk = ${vk};`,
+      "[MacAndChos.MacAndChosKeys]::keybd_event($vk, 0, 0, [System.UIntPtr]::Zero);",
+      "[MacAndChos.MacAndChosKeys]::keybd_event($vk, 0, 2, [System.UIntPtr]::Zero)",
+    ].join(" ");
+    const r = await powershell(script, 30000);
+    if (!r.ok) return json(res, 500, { ok: false, error: "Spotify refused the command. Open Spotify once, then try again." });
+    return json(res, 200, { ok: true, action, uri, position: 0 });
   }
   const lines = ['tell application "Spotify"'];
   if (action === "play" && uri) {
@@ -798,7 +1033,7 @@ async function serveStatic(req, res, pathname) {
       return res.end(data);
     } catch {
       res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
-      return res.end("Mac-and-chOS isn't built yet. Run START.command, which builds it first.");
+      return res.end(`Mac-and-chOS isn't built yet. Run ${IS_WIN ? "START.bat" : "START.command"}, which builds it first.`);
     }
   }
 }
@@ -815,6 +1050,9 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && (path === "/local-apps.json" || path === "/api/local-apps")) {
       const apps = await scanApps();
       return json(res, 200, { source: "mac-and-chos-standalone", apps });
+    }
+    if (req.method === "GET" && path === "/api/host-info") {
+      return json(res, 200, { platform: process.platform, standalone: true });
     }
     if (req.method === "POST" && path === "/api/register-session") return await handleRegisterSession(req, res);
     if (req.method === "GET" && path === "/api/spotify-library") return await handleSpotifyLibrary(req, res);
@@ -854,9 +1092,11 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(
     IS_MAC
       ? "Local bridges on: Applications auto-scan, app launching, Messages + Mail sending (macOS may ask for Automation permission)."
-      : "Note: not running on macOS, so real-app launching and Messages/Mail bridges are unavailable.",
+      : IS_WIN
+        ? "Local bridges on: Start Menu app scan + launching, real Wi-Fi and paired Bluetooth list, Spotify app control. Messages/Mail app bridges are Mac-only and stay local here."
+        : "Note: not running on macOS or Windows, so real-app launching and Messages/Mail bridges are unavailable.",
   );
   if (!existsSync(join(DIST, "index.html"))) {
-    console.log("dist/ is missing — run the build first (START.command does this).");
+    console.log(`dist/ is missing — run the build first (${IS_WIN ? "START.bat" : "START.command"} does this).`);
   }
 });

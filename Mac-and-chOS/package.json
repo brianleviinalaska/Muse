@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Mac-and-chOS \u2014 a full macOS-style desktop in the browser with the default Mac app set, Spotify, and a persistent virtual filesystem. Standalone version for your own Mac: auto-reflects your real Applications, can launch them, and can send through real Messages/Mail. Not a real Apple macOS virtual machine.",
+  "description": "Mac-and-chOS \u2014 a full macOS-style desktop in the browser with the default Mac app set, Spotify, and a persistent virtual filesystem. Standalone version for your own Mac or Windows PC: auto-reflects your real apps (Applications / Start Menu), can launch them, and on a Mac can send through real Messages/Mail. Not a real Apple macOS virtual machine.",
   "scripts": {
     "start": "node server.mjs",
     "dev": "vite --host 127.0.0.1 --port 5181 --strictPort",

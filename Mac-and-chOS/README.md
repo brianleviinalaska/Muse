@@ -139,6 +139,34 @@ Contributor: Meta Muse.
 that. If you have neither, it tells you how to install Bun, then you
 double-click it again.
 
+## Open on Windows (double-click)
+
+The same Mac-and-chOS desktop also runs on Windows — same app, same
+login screen, same everything.
+
+1. Unzip the ZIP. You get a `Mac-and-chOS` folder.
+2. Open the folder and double-click **`START.bat`**.
+   - If Windows SmartScreen says it protected your PC, choose **More
+     info**, then **Run anyway**. You only have to do this once.
+3. A window opens, installs what the desktop needs the first time
+   (this can take a minute), and starts it. `START.bat` uses Bun if
+   you have it, otherwise Node/npm; if you have neither, it offers to
+   install Bun for you and then starts automatically.
+4. Your browser should open to the local address on port 5181 — if it
+   doesn't, open 127.0.0.1:5181 yourself. Use the same browser each
+   time so your files stay in one place.
+5. To stop it, go back to the START.bat window and press
+   **Control + C**.
+
+On Windows the local bridges adapt: Launchpad mirrors your real apps
+from the Start Menu (with their real icons) and clicking one launches
+it, Wi-Fi lists and joins your PC's real networks, Bluetooth lists
+your already-paired devices, and Spotify can control the real Spotify
+app. Messages and Mail history/sending need the Messages/Mail apps on
+a Mac, so on Windows those stay local to Mac-and-chOS and say so —
+nothing is sent anywhere. Brian's bundled Spotify library still opens
+only on his signed-in Brianleviinalaska account, same as on a Mac.
+
 ## Open from Terminal
 
 Install Bun once from bun.sh (run the one install command shown there),
