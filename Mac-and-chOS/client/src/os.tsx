@@ -108,7 +108,7 @@ export const APPS: AppMeta[] = [
   { id: "calculator", name: "Calculator", w: 300, h: 460 },
   { id: "clock", name: "Clock", w: 640, h: 480 },
   { id: "settings", name: "System Settings", w: 820, h: 560 },
-  { id: "mirrored", name: "Mirrored App", w: 640, h: 480 },
+  { id: "mirrored", name: "Local App", w: 920, h: 640 },
   { id: "trash", name: "Trash", w: 760, h: 500 },
 ];
 
@@ -133,6 +133,35 @@ export const INSTALLED_APPS: AppMeta[] = APPS.filter(
 // Dock, which is built-in apps plus Trash only (Brian's rule);
 // opening one explains it is mirrored (native Mac apps cannot run in
 // a browser), and standalone mode can launch the real app.
+//
+// Mac-and-chOS itself is a real openable application on Brian's
+// physical computer (Mac-and-chOS.app, with its own logo, for his
+// real Dock / taskbar) — but it must never mirror itself back inside
+// Mac-and-chOS: not in the internal Dock, Launchpad, Applications, or
+// Spotlight. Every scan/import/manual/persisted path filters it out
+// through isMacAndChOSApp below, so putting the .app in /Applications
+// cannot make it reappear inside itself.
+
+/** True for Mac-and-chOS itself, by app name or by bundle/shortcut path. */
+export function isMacAndChOSApp(
+  name?: string | null,
+  path?: string | null,
+): boolean {
+  const normalize = (value: string) =>
+    value
+      .replace(/\.(app|lnk|exe)$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+  if (name && normalize(name.trim()) === "macandchos") return true;
+  if (path) {
+    const segments = path.split(/[\\/]+/).filter(Boolean);
+    const base = segments[segments.length - 1] ?? "";
+    if (normalize(base) === "macandchos") return true;
+    // A path inside the bundle (…/Mac-and-chOS.app/Contents/…) is self too.
+    if (segments.some((s) => normalize(s) === "macandchos")) return true;
+  }
+  return false;
+}
 
 export interface MirroredApp {
   id: string;
@@ -179,7 +208,13 @@ export function parseMirroredApps(raw: string | undefined): MirroredApp[] {
   try {
     const rows = JSON.parse(raw) as MirroredApp[];
     if (!Array.isArray(rows)) return [];
-    return rows.filter((r) => r && typeof r.name === "string" && r.name.trim());
+    return rows.filter(
+      (r) =>
+        r &&
+        typeof r.name === "string" &&
+        r.name.trim() &&
+        !isMacAndChOSApp(r.name, typeof r.path === "string" ? r.path : undefined),
+    );
   } catch {
     return [];
   }
@@ -196,10 +231,15 @@ export function parseAppsImport(text: string): Array<{ name: string; path?: stri
       : ((data as { apps?: unknown[] }).apps ?? []);
     const out: Array<{ name: string; path?: string; icon?: string }> = [];
     for (const row of rows) {
-      if (typeof row === "string" && row.trim()) out.push({ name: row.trim() });
+      if (typeof row === "string" && row.trim() && !isMacAndChOSApp(row))
+        out.push({ name: row.trim() });
       else if (row && typeof row === "object") {
         const r = row as { name?: unknown; path?: unknown; icon?: unknown; iconUrl?: unknown };
-        if (typeof r.name === "string" && r.name.trim())
+        if (
+          typeof r.name === "string" &&
+          r.name.trim() &&
+          !isMacAndChOSApp(r.name, typeof r.path === "string" ? r.path : undefined)
+        )
           out.push({
             name: r.name.trim(),
             path: typeof r.path === "string" ? r.path : undefined,
@@ -212,6 +252,10 @@ export function parseAppsImport(text: string): Array<{ name: string; path?: stri
           });
       }
     }
+    // A real JSON app list returns as-is, even when filtering out
+    // Mac-and-chOS itself leaves it empty — never re-parse JSON as text.
+    if (Array.isArray(data) || Array.isArray((data as { apps?: unknown }).apps))
+      return out;
     if (out.length > 0) return out;
   } catch {
     /* fall through to line list */
@@ -219,7 +263,7 @@ export function parseAppsImport(text: string): Array<{ name: string; path?: stri
   return trimmed
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^[-*•]\s*/, ""))
-    .filter((line) => line && !line.startsWith("#"))
+    .filter((line) => line && !line.startsWith("#") && !isMacAndChOSApp(line))
     .map((name) => ({ name }));
 }
 
@@ -240,6 +284,9 @@ for folder in ["/Applications", os.path.expanduser("~/Applications"), "/System/A
     for name in names:
         if name.endswith(".app"):
             clean = name[:-4]
+            # Mac-and-chOS never mirrors itself back inside itself.
+            if clean.lower().replace("-", "").replace(" ", "") == "macandchos":
+                continue
             if clean.lower() not in seen:
                 seen.add(clean.lower())
                 apps.append({"name": clean, "path": os.path.join(folder, name)})
@@ -335,6 +382,100 @@ export const mirroredHostLabel = (platform: string) =>
 export const mirroredRevealLabel = (platform: string) =>
   platform === "win32" ? "Show in Explorer" : "Show in Finder";
 
+// ---------- Local apps open ON Mac-and-chOS ----------
+// Clicking a local/physical app opens a window on this desktop (Brian:
+// "I want the local apps to open ON Mac and chOS"). Inside that window:
+// web-capable apps load their official web version in-window; native
+// apps launch the real app through the standalone bridge and show a
+// live view + controls (bring to front / quit / reveal) when the
+// bridge permits, otherwise a faithful mirrored window. This registry
+// is the known official web version per app name; unknown apps can
+// find/remember one from inside their window (web search + paste URL).
+const LOCAL_APP_WEB_VERSIONS: Record<string, string> = {
+  spotify: "https://open.spotify.com/",
+  discord: "https://discord.com/app",
+  slack: "https://slack.com/signin",
+  notion: "https://app.notion.com/",
+  canva: "https://www.canva.com/",
+  visualstudiocode: "https://vscode.dev",
+  vscode: "https://vscode.dev",
+  code: "https://vscode.dev",
+  cursor: "https://vscode.dev",
+  github: "https://github.com",
+  githubdesktop: "https://github.com",
+  youtube: "https://www.youtube.com",
+  whatsapp: "https://web.whatsapp.com",
+  telegram: "https://web.telegram.org/",
+  figma: "https://www.figma.com/login",
+  dropbox: "https://www.dropbox.com/login",
+  roblox: "https://www.roblox.com/",
+  robloxplayer: "https://www.roblox.com/",
+  minecraft: "https://www.minecraft.net/",
+  steam: "https://store.steampowered.com/",
+  twitch: "https://www.twitch.tv/",
+  netflix: "https://www.netflix.com/",
+  zoom: "https://zoom.us/join",
+  chatgpt: "https://chatgpt.com/",
+  claude: "https://claude.ai/",
+  trello: "https://trello.com/",
+  airtable: "https://airtable.com/",
+  miro: "https://miro.com/",
+  linear: "https://linear.app/",
+  planningcenter: "https://www.planningcenter.com/",
+  // Microsoft 365 web apps
+  microsoftword: "https://www.office.com/",
+  word: "https://www.office.com/",
+  microsoftexcel: "https://www.office.com/",
+  excel: "https://www.office.com/",
+  microsoftpowerpoint: "https://www.office.com/",
+  powerpoint: "https://www.office.com/",
+  microsoftonenote: "https://www.office.com/",
+  onenote: "https://www.office.com/",
+  microsoftoutlook: "https://outlook.live.com/",
+  outlook: "https://outlook.live.com/",
+  microsoftteams: "https://teams.microsoft.com/",
+  teams: "https://teams.microsoft.com/",
+  onedrive: "https://onedrive.live.com/",
+  microsoft365: "https://www.office.com/",
+  // Google web apps
+  googlechrome: "https://www.google.com/",
+  chrome: "https://www.google.com/",
+  googledrive: "https://drive.google.com/",
+  googledocs: "https://docs.google.com/",
+  googlesheets: "https://sheets.google.com/",
+  googleslides: "https://slides.google.com/",
+  gmail: "https://mail.google.com/",
+  googlecalendar: "https://calendar.google.com/",
+  googlephotos: "https://photos.google.com/",
+  googlemeet: "https://meet.google.com/",
+  // Apple web apps
+  music: "https://music.apple.com/",
+  applemusic: "https://music.apple.com/",
+  appletv: "https://tv.apple.com/",
+  facetime: "https://facetime.apple.com/",
+  icloud: "https://www.icloud.com/",
+  // Adobe web apps
+  lightroom: "https://lightroom.adobe.com/",
+  adobelightroom: "https://lightroom.adobe.com/",
+  photoshop: "https://photoshop.adobe.com/",
+  adobephotoshop: "https://photoshop.adobe.com/",
+  // Browsers open a start page in-window
+  safari: "https://www.google.com/",
+  firefox: "https://www.google.com/",
+  microsoftedge: "https://www.google.com/",
+  arc: "https://www.google.com/",
+  bravebrowser: "https://www.google.com/",
+};
+
+/** Official web version for a local app, when one is known. */
+export function localAppWebVersion(app: MirroredApp): string | null {
+  const key = app.name
+    .replace(/\.(app|lnk|exe)$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+  return LOCAL_APP_WEB_VERSIONS[key] ?? null;
+}
+
 /** Right-click menu for a local (mirrored) app: Open, reveal in the
  *  real Finder/Explorer when the standalone bridge is present, and
  *  Remove from Launchpad. Used by Launchpad, Finder Applications, and
@@ -396,9 +537,7 @@ export function MirroredContextMenu({
           onOpen();
         }}
       >
-        {canLaunch
-          ? `Open on ${mirroredHostLabel(hostPlatform)}`
-          : `Open ${app.name}`}
+        {`Open ${app.name} in Mac-and-chOS`}
       </button>
       {canLaunch && (
         <button
@@ -525,6 +664,12 @@ export interface OS {
     app: MirroredApp,
   ) => Promise<{ ok: boolean; error?: string }>;
   revealMirroredApp: (app: MirroredApp) => Promise<void>;
+  // Standalone bridge: bring the real app to front / quit it, from
+  // inside its Mac-and-chOS window.
+  controlMirroredApp: (
+    app: MirroredApp,
+    action: "focus" | "quit",
+  ) => Promise<{ ok: boolean; error?: string }>;
   // Standalone mode only: the local server on Brian's Mac can hand a
   // message to the real Messages app (AppleScript). False in the Muse
   // space, where Messages is local-only and nothing is sent to anyone.

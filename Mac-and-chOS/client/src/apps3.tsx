@@ -277,13 +277,22 @@ interface BridgeHistory<T> {
 async function fetchBridgeHistory<T>(
   endpoint: string,
   listKey: string,
+  token = "",
 ): Promise<BridgeHistory<T> | null> {
   if (!isLocalStandalone()) return null;
   try {
     const res = await fetch(endpoint, {
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(token ? { "x-mac-and-chos-token": token } : {}),
+      },
     });
-    if (!res.ok) return null;
+    if (!res.ok)
+      return {
+        available: false,
+        error: `The Mac-and-chOS server answered ${res.status} for ${endpoint} — received history couldn't be read. Tap Refresh to retry.`,
+        account: "", items: [], fetchedAt: Date.now(),
+      };
     const data = (await res.json()) as Record<string, unknown>;
     const rows = Array.isArray(data[listKey]) ? (data[listKey] as T[]) : [];
     return {
@@ -293,8 +302,12 @@ async function fetchBridgeHistory<T>(
       items: rows,
       fetchedAt: Date.now(),
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return {
+      available: false,
+      error: `Couldn't reach the Mac-and-chOS server for received history (${e instanceof Error ? e.message : "network error"}). Tap Refresh to retry.`,
+      account: "", items: [], fetchedAt: Date.now(),
+    };
   }
 }
 
@@ -324,7 +337,7 @@ export function MailApp({ os }: AppProps) {
   const bridge = os.mailBridge;
   // Brian's real Gmail, on his account only, in the Muse space. Other
   // accounts keep a local mailbox and never see his Gmail.
-  const gmailEnabled = os.isOwner && !os.standalone;
+  const gmailEnabled = os.isOwner;
   const gmailQuery = useQuery({
     queryKey: ["gmail-mail", os.accountEmail],
     queryFn: () => api.getGmailMail({ token: os.sessionToken }),
@@ -346,6 +359,12 @@ export function MailApp({ os }: AppProps) {
     if (refreshing || gmailSyncing) return;
     setRefreshing(true);
     try {
+      if (os.standalone) {
+        // Standalone: re-read the bundled Gmail copy and Mail on this Mac.
+        await gmailQuery.refetch();
+        await refreshExternalMail();
+        return;
+      }
       await api.refreshGmailMail({ token: os.sessionToken });
       await gmailQuery.refetch();
     } catch {
@@ -362,7 +381,7 @@ export function MailApp({ os }: AppProps) {
   // attempt timestamp keeps a failed start from retrying in a loop.
   const autoSyncAtRef = useRef(0);
   useEffect(() => {
-    if (!gmailEnabled) return;
+    if (!gmailEnabled || os.standalone) return;
     const check = () => {
       if (!gmail || gmailSyncing) return;
       if (Date.now() - autoSyncAtRef.current < 90000) return;
@@ -393,6 +412,7 @@ export function MailApp({ os }: AppProps) {
       const res = await fetchBridgeHistory<unknown>(
         "./api/mail-history",
         "messages",
+        os.sessionToken,
       );
       if (res) setExternalMail(res);
     } finally {
@@ -457,16 +477,18 @@ export function MailApp({ os }: AppProps) {
     }
   });
 
-  const gmailMessages: MailMsg[] = (gmailConnected ? (gmail?.messages ?? []) : []).map(
-    (m) => ({
-      id: `gmail:${m.id}`,
-      box: m.labels.includes("TRASH")
-        ? "trash"
-        : m.labels.includes("DRAFT")
-          ? "drafts"
-          : m.labels.includes("SENT")
-            ? "sent"
-            : "inbox",
+  const gmailMessages: MailMsg[] = (gmailConnected ? (gmail?.messages ?? []) : []).flatMap(
+    (m) => {
+      const labels = m.labels.map((l) => l.toUpperCase());
+      const boxes: MailMsg["box"][] = [];
+      if (labels.includes("INBOX")) boxes.push("inbox");
+      if (labels.includes("SENT")) boxes.push("sent");
+      if (labels.includes("DRAFT")) boxes.push("drafts");
+      if (labels.includes("TRASH")) boxes.push("trash");
+      if (boxes.length === 0) boxes.push("inbox");
+      return boxes.map((box) => ({
+      id: `gmail:${m.id}:${box}`,
+      box,
       to: m.to,
       from: m.from,
       cc: m.cc,
@@ -478,7 +500,8 @@ export function MailApp({ os }: AppProps) {
       read: !m.unread || overlay.read.includes(m.id),
       starred: m.starred || overlay.starred.includes(m.id),
       source: "gmail" as const,
-    }),
+      }));
+    },
   );
   const externalMessages: MailMsg[] = (
     externalMail?.available ? externalMail.items : []
@@ -506,7 +529,15 @@ export function MailApp({ os }: AppProps) {
       source: "external" as const,
     };
   });
-  const messages = [...gmailMessages, ...externalMessages, ...store.messages];
+  const gmailKeys = new Set(
+    gmailMessages.map((m) =>
+      `${m.box}|${emailOf(m.from || m.to).toLowerCase()}|${m.subject.trim().toLowerCase()}|${m.date.slice(0, 16)}`),
+  );
+  const dedupedExternal = externalMessages.filter(
+    (m) => !gmailKeys.has(
+      `${m.box}|${emailOf(m.from || m.to).toLowerCase()}|${m.subject.trim().toLowerCase()}|${m.date.slice(0, 16)}`),
+  );
+  const messages = [...gmailMessages, ...dedupedExternal, ...store.messages];
   const inBox = messages
     .filter((m) => m.box === box)
     .filter(
@@ -671,8 +702,13 @@ export function MailApp({ os }: AppProps) {
                   {gmailSyncing
                     ? "Syncing your Gmail…"
                     : gmail?.syncedAt
-                      ? `Updated ${fmtWhen(gmail.syncedAt)} · ${gmailMessages.length} messages`
+                      ? `${os.standalone ? "Gmail copy synced" : "Updated"} ${fmtWhen(gmail.syncedAt)} · ${gmail.counts?.inbox ?? 0} in Inbox · ${gmail.counts?.sent ?? 0} Sent · ${gmail.counts?.total ?? gmailMessages.length} total`
                       : "Connected"}
+                  {os.standalone && externalMail?.available
+                    ? <><br />{`Plus Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""}, checked ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}.`}</>
+                    : os.standalone && externalMail && !externalMail.available
+                      ? <><br /><span className="text-[#ff453a]">{externalMail.error}</span></>
+                      : null}
                   {!gmailSyncing && gmail?.status.error ? (
                     <>
                       <br />
@@ -695,11 +731,15 @@ export function MailApp({ os }: AppProps) {
             ) : (
               <>
                 <p className="px-2 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
-                  {gmailSyncing
-                    ? "Checking your Gmail connection…"
-                    : gmail?.error
-                      ? gmail.error
-                      : "Your real Gmail isn't connected yet, so this mailbox is local only."}
+                  {gmailQuery.isError
+                    ? `Couldn't load your Gmail copy (${gmailQuery.error instanceof Error ? gmailQuery.error.message : "unknown error"}). Tap Refresh to retry — your mail is still in Gmail.`
+                    : gmailSyncing
+                      ? "Checking your Gmail connection…"
+                      : gmail?.error
+                        ? gmail.error
+                        : os.standalone
+                          ? "No Gmail copy is bundled in this standalone copy yet, so Mail shows Mail on this Mac below. A fresh ZIP from Muse includes your Gmail inbox."
+                          : "Your real Gmail isn't connected yet, so this mailbox is local only."}
                 </p>
                 <a
                   className="mac-btn mac-btn-primary mx-2 mt-2 block px-2 py-[4px] text-center font-semibold"
@@ -729,6 +769,13 @@ export function MailApp({ os }: AppProps) {
               <br />
               {os.accountEmail}
             </p>
+            {!os.isOwner && (
+              <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
+                Signed in as {os.userName} — Brian's Gmail and Messages
+                only show on the Brianleviinalaska account, so this
+                mailbox is local only.
+              </p>
+            )}
             <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
               {os.standalone && externalMail?.available
                 ? `Showing mail from Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""} — received and sent, updated ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}. Send delivers through the real Mail app.`
@@ -814,8 +861,10 @@ export function MailApp({ os }: AppProps) {
                   ? "Syncing your Gmail…"
                   : box === "inbox"
                     ? gmailConnected
-                      ? "No mail in your Gmail inbox."
-                      : "No mail here yet. Compose a message to get started."
+                      ? `No mail in your Gmail inbox (${gmail?.counts?.total ?? 0} synced total — tap Refresh).`
+                      : os.standalone && externalMail && !externalMail.available
+                        ? "Received mail couldn't be read yet — see the note on the left, then tap Refresh."
+                        : "No mail here yet. Compose a message to get started."
                     : `No messages in ${box}.`}
             </p>
           )}
@@ -960,7 +1009,7 @@ export function MailApp({ os }: AppProps) {
                     starred: false,
                     replyToId:
                       selected.source === "gmail"
-                        ? selected.id.slice("gmail:".length)
+                        ? selected.id.slice("gmail:".length).replace(/:(inbox|sent|drafts|trash)$/, "")
                         : undefined,
                     originalTo: replyTo,
                   });
@@ -1169,6 +1218,7 @@ export function MessagesApp({ os }: AppProps) {
       const res = await fetchBridgeHistory<unknown>(
         "./api/messages-history",
         "threads",
+        os.sessionToken,
       );
       if (res) setHistory(res);
     } finally {
@@ -1343,9 +1393,16 @@ export function MessagesApp({ os }: AppProps) {
     }
   };
 
-  // First open on this account: iMessage sign-in, like a real Mac.
-  // Email + phone number only — no password field, ever.
-  if (!identity) {
+  // The identity form must never hide received conversations: it only
+  // opens when explicitly requested. Without a saved identity the app
+  // still shows real history (standalone) / local threads (space).
+  const [showIdentityForm, setShowIdentityForm] = useState(false);
+  const effectiveIdentity: IMessageIdentity = identity ?? {
+    appleEmail: os.accountEmail,
+    phone: os.userName,
+    signedInAt: "",
+  };
+  if (!identity && showIdentityForm) {
     const signIn = () => {
       const email = appleEmail.trim();
       const number = phone.trim();
@@ -1358,6 +1415,7 @@ export function MessagesApp({ os }: AppProps) {
         return;
       }
       setSignInError("");
+      setShowIdentityForm(false);
       setIdentity({
         appleEmail: email,
         phone: number,
@@ -1438,14 +1496,16 @@ export function MessagesApp({ os }: AppProps) {
       <div className="flex w-[272px] shrink-0 flex-col border-r border-[var(--win-border)] max-sm:w-[46%]">
         <div className="border-b border-[var(--win-border)] px-3 py-2">
           <p role="status" className="text-[11.5px] leading-snug text-[var(--win-dim)]">
-            {os.standalone && history?.available
-              ? `Connected to Messages on this Mac as ${identity.phone} — your real conversations sync here, received and sent. Updated ${fmtWhen(new Date(history.fetchedAt).toISOString())}.`
+            {!os.isOwner && os.standalone
+              ? `Signed in as ${os.userName} — Brian's iMessages only show on the Brianleviinalaska account.`
+              : os.standalone && history?.available
+              ? `Connected to Messages on this Mac — ${externalThreads.length} conversations, ${externalThreads.reduce((n, t) => n + t.messages.filter((m) => m.fromThem).length, 0)} received messages. Updated ${fmtWhen(new Date(history.fetchedAt).toISOString())}.`
               : os.standalone && history && !history.available
                 ? history.error ||
                   "Sending works through Messages on this Mac, but reading your conversations here isn't available yet — received messages stay in the real Messages app for now."
                 : bridge
-                  ? `Connected to Messages on this Mac — sending as ${identity.phone} (${identity.appleEmail}).`
-                  : `Signed in to iMessage as ${identity.phone} · ${identity.appleEmail}. Local only in this space — messages stay in Mac-and-chOS and are not sent to anyone, and received iMessages can't be read here. The standalone version on your Mac shows your real conversations.`}
+                  ? `Connected to Messages on this Mac — sending as ${effectiveIdentity.phone} (${effectiveIdentity.appleEmail}).`
+                  : `Signed in to iMessage as ${effectiveIdentity.phone} · ${effectiveIdentity.appleEmail}. Local only in this space — messages stay in Mac-and-chOS and are not sent to anyone, and received iMessages can't be read here. The standalone version on your Mac shows your real conversations.`}
           </p>
           {os.standalone && (
             <button
@@ -1456,6 +1516,16 @@ export function MessagesApp({ os }: AppProps) {
               onClick={() => void refreshHistory()}
             >
               {historyRefreshing ? "Refreshing…" : "Refresh conversations"}
+            </button>
+          )}
+          {!identity && (
+            <button
+              type="button"
+              aria-label="Set iMessage identity"
+              className="mt-1 mr-3 text-[11.5px] font-medium text-[var(--accent)] hover:underline"
+              onClick={() => setShowIdentityForm(true)}
+            >
+              Set iMessage identity
             </button>
           )}
           <button
@@ -1527,7 +1597,11 @@ export function MessagesApp({ os }: AppProps) {
             })}
           {threads.length === 0 && (
             <p className="px-2 py-6 text-center leading-relaxed text-[var(--win-dim)]">
-              No conversations yet.
+              {os.standalone && history && !history.available
+                ? "Received conversations couldn't be read yet — see the note above, then tap Refresh conversations."
+                : os.standalone && history?.available
+                  ? "Messages on this Mac returned no conversations. Tap Refresh conversations to check again."
+                  : "No conversations yet."}
               <br />
               Start one above.
             </p>
@@ -1544,8 +1618,8 @@ export function MessagesApp({ os }: AppProps) {
                 <p className="truncate font-semibold leading-tight">{active.name}</p>
                 <p className="text-[11px] text-[var(--win-dim)]">
                   {bridge
-                    ? `iMessage from ${identity.phone} via Messages on this Mac`
-                    : `From ${identity.phone} · local only, not sent`}
+                    ? `iMessage from ${effectiveIdentity.phone} via Messages on this Mac`
+                    : `From ${effectiveIdentity.phone} · local only, not sent`}
                 </p>
               </div>
               {!active.external && (
@@ -1638,8 +1712,8 @@ export function MessagesApp({ os }: AppProps) {
             title="No conversation selected"
             body={
               bridge
-                ? `Signed in as ${identity.phone} (${identity.appleEmail}). Start a conversation with a phone number or email, then use the Send button — it goes through Messages on this Mac, and your real conversations sync here.`
-                : `Signed in as ${identity.phone} (${identity.appleEmail}). Conversations here are local to Mac-and-chOS — they are not sent to anyone. Mac-and-chOS can't sign into Apple directly; real iMessage conversations show in the standalone version on your Mac.`
+                ? `Signed in as ${effectiveIdentity.phone} (${effectiveIdentity.appleEmail}). Start a conversation with a phone number or email, then use the Send button — it goes through Messages on this Mac, and your real conversations sync here.`
+                : `Signed in as ${effectiveIdentity.phone} (${effectiveIdentity.appleEmail}). Conversations here are local to Mac-and-chOS — they are not sent to anyone. Mac-and-chOS can't sign into Apple directly; real iMessage conversations show in the standalone version on your Mac.`
             }
           />
         )}

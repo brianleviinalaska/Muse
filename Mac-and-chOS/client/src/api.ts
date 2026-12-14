@@ -302,6 +302,7 @@ function ensureOwner(s: Stored): StoredAccount {
   let owner =
     s.accounts.find((a) => a.isOwner) ??
     s.accounts.find((a) => a.email === OWNER_EMAIL);
+  if (owner && !owner.isOwner) owner.isOwner = true; // Brian's email = owner
   if (!owner) {
     const legacyName = s.settings["userName"];
     owner = {
@@ -1703,25 +1704,61 @@ export const api = {
       spotify: { linked: Boolean(account && loadSpotifyTokens(account.email)), playlists: 0, liked: 0 },
     };
   },
-  async getGmailMail(_args: { token: string }) {
-    return {
-      connected: false,
-      email: "",
-      error: "",
+  async getGmailMail(args: { token: string }) {
+    // Standalone: Brian's Gmail copy bundled in his personal ZIP
+    // (personal/gmail-mail.json, owner-gated by the local server),
+    // merged in Mail with live Mail-on-this-Mac history.
+    const s = load();
+    const account = await sessionAccount(s, args.token ?? "");
+    const empty = {
+      connected: false, email: "", error: "",
       messages: [] as Array<{
-        id: string; box: "inbox" | "drafts" | "sent" | "trash";
-        to: string; from: string; cc: string; subject: string;
-        body: string; snippet: string; date: string; read: boolean;
-        starred: boolean; source: "gmail"; attachments: string[]; labels: string[]; unread: boolean;
+        id: string; threadId: string; labels: string[]; from: string;
+        to: string; cc: string; subject: string; snippet: string;
+        body: string; date: string; unread: boolean; starred: boolean;
+        attachments: string[];
       }>,
-      syncedAt: null as string | null,
-      status: { running: false, asOf: "", error: "Gmail sync only works in the Muse space." },
+      counts: { inbox: 0, sent: 0, drafts: 0, trash: 0, total: 0 },
+      isOwner: Boolean(account?.isOwner),
+      syncedAt: "",
+      status: { running: false, asOf: "", error: "" },
       sendStatus: { running: false, asOf: "", error: "" },
-      sendState: null as null | { state: string; at: string; to: string; error: string },
+      sendState: { state: "idle" as const, to: "", subject: "", at: "", error: "" },
     };
+    if (!account?.isOwner) return empty;
+    try {
+      const res = await fetch("./api/gmail-mail", {
+        headers: { Accept: "application/json", "x-mac-and-chos-token": args.token },
+      });
+      if (!res.ok) return { ...empty, error: `Gmail copy couldn't be read (server ${res.status}).` };
+      const data = (await res.json()) as {
+        connected?: boolean; email?: string; syncedAt?: string; error?: string;
+        messages?: typeof empty.messages;
+      };
+      const messages = Array.isArray(data.messages) ? data.messages : [];
+      const has = (m: (typeof messages)[number], l: string) =>
+        m.labels?.some((x) => x.toUpperCase() === l);
+      return {
+        ...empty,
+        connected: Boolean(data.connected && messages.length),
+        email: data.email ?? "",
+        error: data.error ?? "",
+        messages,
+        counts: {
+          inbox: messages.filter((m) => has(m, "INBOX")).length,
+          sent: messages.filter((m) => has(m, "SENT")).length,
+          drafts: messages.filter((m) => has(m, "DRAFT")).length,
+          trash: messages.filter((m) => has(m, "TRASH")).length,
+          total: messages.length,
+        },
+        syncedAt: data.syncedAt ?? "",
+      };
+    } catch (e) {
+      return { ...empty, error: `Gmail copy couldn't be read (${e instanceof Error ? e.message : "network error"}).` };
+    }
   },
   async refreshGmailMail(_args: { token: string }) {
-    return { status: { running: false, asOf: "", error: "Gmail sync only works in the Muse space." } };
+    return { status: { running: false, asOf: "", error: "" } };
   },
   async sendGmailMail(_args: {
     token: string; to: string; subject: string; body: string; replyToId: string;

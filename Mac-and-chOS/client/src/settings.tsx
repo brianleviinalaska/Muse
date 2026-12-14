@@ -33,7 +33,8 @@ Wifi,
 } from "lucide-react";
 import { api } from "./api";
 import { actionFields } from "./shims";
-import { ACCENTS, AppleLogo, WALLPAPERS, fmtSize, playChime, type AppProps } from "./os";
+import { ACCENTS, WALLPAPERS, fmtSize, playChime, type AppProps } from "./os";
+import macAndChOSLogo from "./assets/mac-and-chos-logo.png";
 import {
 BluetoothDevices,
 connectedBluetoothName,
@@ -909,12 +910,23 @@ function GeneralPane({ os, used }: { os: AppProps["os"]; used: number }) {
   return (
     <>
       <div className="mb-5 flex flex-col items-center text-center">
-        <div className="mb-3 flex h-24 w-36 items-center justify-center rounded-lg bg-gradient-to-b from-[#3a3a3c] to-[#1c1c1e] text-white shadow-lg">
-          <AppleLogo size={44} />
-        </div>
+        <img
+          src={macAndChOSLogo}
+          alt="Mac-and-chOS logo"
+          width={96}
+          height={96}
+          draggable={false}
+          className="mb-3 h-24 w-24 drop-shadow-[0_10px_24px_rgba(0,0,0,0.35)]"
+        />
         <h3 className="text-lg font-bold">Mac-and-chOS</h3>
         <p className="text-[var(--win-dim)]">14-inch, Browser Edition</p>
       </div>
+      <Group title="Mac-and-chOS app">
+        <Row
+          label="On your computer's Dock"
+          sub="The standalone package includes Mac-and-chOS.app with this logo — drag it to your real Dock (or Applications) and click it to open Mac-and-chOS. On Windows, run “Install Mac-and-chOS (Windows)” to pin it to the taskbar. It never appears in the Dock inside Mac-and-chOS."
+        />
+      </Group>
       <Group title="About">
         {(
           [

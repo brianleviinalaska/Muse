@@ -35,13 +35,19 @@
 //                                           account only (personal/ in ZIP)
 //   POST /api/reveal-app {name,path}        show a local app in Finder/Explorer
 //   GET  /api/running-apps                  names of running local apps
+//   POST /api/app-control {action,name,path} bring a local app to
+//                                           front / quit it (scan-validated)
+//   GET  /api/app-screenshot?name&path      PNG of the real app window
+//                                           for the live view inside
+//                                           Mac-and-chOS (scan-validated)
 //   POST /api/fetch-page {url,method,body}  Safari page proxy (server-side
 //                                           fetch; browser fetch is CORS-blocked)
 //   GET  /api/web-search?q=                 Safari address-bar search results
 //   GET  /api/app-icon?path=<app>           real app icon PNG (QuickLook/.icns
 //                                           on a Mac, shortcut icon on Windows)
 //   GET  /api/messages-history              real iMessage history (chat.db)
-//   GET  /api/mail-history                  real Mail history (AppleScript)
+//   GET  /api/mail-history                  real Mail history (AppleScript, owner only)
+//   GET  /api/gmail-mail                    Brian's bundled Gmail copy (owner only)
 //   GET  /api/full-track?title&artist&durationMs
 //                                           server-side official-audio match so
 //                                           songs play in full from 0:00 instead
@@ -55,7 +61,7 @@
 // sending is used — that prompt is expected.
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
@@ -83,6 +89,7 @@ const MIME = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -94,6 +101,26 @@ const MIME = {
   ".map": "application/json",
 };
 
+// Mac-and-chOS is itself an openable app on the physical computer
+// (Mac-and-chOS.app for the real Dock, a pinned shortcut on Windows),
+// but it never mirrors itself back inside Mac-and-chOS — not in the
+// internal Dock, Launchpad, Applications, or Spotlight. The scan
+// drops it by name/path, which also keeps launch/reveal/icon
+// validation from ever targeting it.
+function isMacAndChOSApp(name, path) {
+  const normalize = (value) =>
+    String(value ?? "")
+      .replace(/\.(app|lnk|exe)$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+  if (normalize(name) === "macandchos") return true;
+  if (path) {
+    const segments = String(path).split(/[\\/]+/).filter(Boolean);
+    if (segments.some((s) => normalize(s) === "macandchos")) return true;
+  }
+  return false;
+}
+
 async function scanApps() {
   // Mac: .app bundles at the top of the Applications folders (as
   // before). Windows: .lnk shortcuts anywhere under the Start Menu
@@ -103,7 +130,8 @@ async function scanApps() {
   const seen = new Set();
   const add = (name, path, skipUninstallers = false) => {
     const clean = name.trim();
-    if (!clean || seen.has(clean.toLowerCase())) return;
+    if (!clean || isMacAndChOSApp(clean, path)) return;
+    if (seen.has(clean.toLowerCase())) return;
     if (skipUninstallers && /uninstall/i.test(clean)) return;
     seen.add(clean.toLowerCase());
     apps.push({ name: clean, path, icon: `./api/app-icon?path=${encodeURIComponent(path)}` });
@@ -169,6 +197,7 @@ function run(file, args, timeoutMs = 30000, env) {
     execFile(file, args, { timeout: timeoutMs, env: env ? { ...process.env, ...env } : undefined }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
+        code: typeof err?.code === "number" ? err.code : err ? 1 : 0,
         stdout: String(stdout ?? ""),
         stderr: String(stderr ?? err?.message ?? ""),
       });
@@ -220,7 +249,7 @@ async function handleLaunch(req, res) {
     ? await powershell("Start-Process -FilePath $env:MAC_AND_CHOS_LAUNCH_PATH", 30000, {
         MAC_AND_CHOS_LAUNCH_PATH: match.path,
       })
-    : await run("/usr/bin/open", ["-a", match.path]);
+    : await run("/usr/bin/open", ["-g", "-a", match.path]);
   if (!result.ok) {
     return json(res, 500, { ok: false, error: result.stderr.trim() || `Couldn't launch ${match.name}.` });
   }
@@ -254,6 +283,269 @@ async function handleRevealApp(req, res) {
   return json(res, 200, { ok: true, revealed: match.name });
 }
 
+// ---- Local apps open ON Mac-and-chOS: window controls + live view ----
+// The desktop window launches the real app (background on a Mac, so
+// Mac-and-chOS stays in front), streams a screenshot of its actual
+// window into the Mac-and-chOS window, and controls it (bring to
+// front / quit). Every target is validated against the scanned app
+// list first — Mac-and-chOS itself is never in that list.
+
+async function findScannedApp(name, path) {
+  const apps = await scanApps();
+  return apps.find(
+    (a) => a.name.toLowerCase() === name.toLowerCase() && (!path || a.path === path),
+  );
+}
+
+const WIN_RESOLVE_PROC = `
+$shell = New-Object -ComObject WScript.Shell
+$target = $env:MAC_AND_CHOS_APP_PATH
+try { $link = $shell.CreateShortcut($env:MAC_AND_CHOS_APP_PATH); if ($link.TargetPath) { $target = $link.TargetPath } } catch {}
+$procName = [IO.Path]::GetFileNameWithoutExtension($target)
+$procs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+if ($procs.Count -eq 0) { $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like ('*' + $env:MAC_AND_CHOS_APP_NAME + '*') }) }
+`;
+
+async function handleAppControl(req, res) {
+  if (!IS_MAC && !IS_WIN && !process.env.MAC_AND_CHOS_APPS_DIRS) {
+    return json(res, 501, { ok: false, error: "Controlling real apps only works in the standalone app on a Mac or Windows PC." });
+  }
+  const body = await readBody(req).catch(() => null);
+  const action = body?.action === "quit" ? "quit" : body?.action === "focus" ? "focus" : "";
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const path = typeof body?.path === "string" ? body.path.trim() : "";
+  if (!action) return json(res, 400, { ok: false, error: "Action must be focus or quit." });
+  const match = await findScannedApp(name, path);
+  if (!match) {
+    return json(res, 404, { ok: false, error: `"${name}" was not found on this computer.` });
+  }
+  if (!IS_MAC && !IS_WIN) {
+    return json(res, 200, { ok: true, action, app: match.name, testMode: true });
+  }
+  let result;
+  if (IS_MAC) {
+    const script =
+      action === "focus"
+        ? `tell application ${asString(match.name)} to activate`
+        : `tell application ${asString(match.name)} to quit`;
+    result = await run("/usr/bin/osascript", ["-e", script], 20000);
+  } else {
+    const script =
+      WIN_RESOLVE_PROC +
+      (action === "focus"
+        ? `
+if ($procs.Count -eq 0) { [Console]::Error.WriteLine("$env:MAC_AND_CHOS_APP_NAME is not running yet."); exit 2 }
+Add-Type -Namespace MacAndChOS -Name Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
+foreach ($p in $procs) { [MacAndChOS.Win32]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [MacAndChOS.Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null }
+`
+        : `
+if ($procs.Count -eq 0) { [Console]::Error.WriteLine("$env:MAC_AND_CHOS_APP_NAME is not running."); exit 2 }
+foreach ($p in $procs) { $p.CloseMainWindow() | Out-Null }
+`);
+    result = await powershell(script, 30000, {
+      MAC_AND_CHOS_APP_PATH: match.path,
+      MAC_AND_CHOS_APP_NAME: match.name,
+    });
+  }
+  if (!result.ok) {
+    return json(res, 500, {
+      ok: false,
+      error:
+        result.stderr.trim() ||
+        (action === "focus"
+          ? `Couldn't bring ${match.name} to front.`
+          : `Couldn't quit ${match.name}.`),
+    });
+  }
+  return json(res, 200, { ok: true, action, app: match.name });
+}
+
+// Mac live view: a tiny Swift helper (compiled once into the cache
+// folder when swiftc is available) captures the app's actual window
+// with CGWindowListCreateImage — including while Mac-and-chOS is in
+// front of it. Without swiftc, fall back to a region capture, but
+// only while the app is frontmost (otherwise the region would show
+// whatever covers it, which would be a lie). Screen Recording
+// permission (Privacy & Security) may be required either way.
+const MAC_CAPTURE_SWIFT = `
+import Cocoa
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+let appName = CommandLine.arguments[1]
+let outPath = CommandLine.arguments[2]
+guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { exit(3) }
+var best: (id: CGWindowID, area: CGFloat)? = nil
+for w in windows {
+  guard let owner = w[kCGWindowOwnerName as String] as? String,
+        owner == appName || owner.hasPrefix(appName),
+        let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
+        let bounds = w[kCGWindowBounds as String] as? [String: Any],
+        let width = bounds["Width"] as? CGFloat, let height = bounds["Height"] as? CGFloat,
+        width > 200, height > 140,
+        let number = w[kCGWindowNumber as String] as? CGWindowID
+  else { continue }
+  let area = width * height
+  if best == nil || area > best!.area { best = (number, area) }
+}
+guard let target = best else { exit(2) }
+guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, target.id, [.boundsIgnoreFraming, .bestResolution]) else { exit(3) }
+let url = URL(fileURLWithPath: outPath) as CFURL
+guard let dest = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil) else { exit(3) }
+CGImageDestinationAddImage(dest, image, nil)
+exit(CGImageDestinationFinalize(dest) ? 0 : 3)
+`;
+
+let macCaptureHelperPromise = null;
+function macCaptureHelper() {
+  if (macCaptureHelperPromise) return macCaptureHelperPromise;
+  macCaptureHelperPromise = (async () => {
+    const cacheDir = join(homedir(), "Library", "Caches", "Mac-and-chOS");
+    const srcPath = join(cacheDir, "window-capture.swift");
+    const binPath = join(cacheDir, "window-capture");
+    const hash = createHash("sha256").update(MAC_CAPTURE_SWIFT).digest("hex").slice(0, 16);
+    const stampPath = join(cacheDir, `window-capture.${hash}.stamp`);
+    if (existsSync(binPath) && existsSync(stampPath)) return binPath;
+    const found = await run("/usr/bin/xcrun", ["--find", "swiftc"], 20000);
+    const swiftc = found.ok ? found.stdout.trim() : "";
+    if (!swiftc) return "";
+    await mkdir(cacheDir, { recursive: true }).catch(() => {});
+    await writeFile(srcPath, MAC_CAPTURE_SWIFT, "utf8").catch(() => {});
+    const built = await run(swiftc, ["-O", srcPath, "-o", binPath], 180000);
+    if (!built.ok) return "";
+    await writeFile(stampPath, hash, "utf8").catch(() => {});
+    return binPath;
+  })();
+  return macCaptureHelperPromise;
+}
+
+async function macAppScreenshot(match, outPath) {
+  const helper = await macCaptureHelper();
+  if (helper) {
+    const r = await run(helper, [match.name, outPath], 30000);
+    if (r.ok && existsSync(outPath)) return { ok: true };
+    if (r.code === 2) {
+      // Helper exit 2 = no window; distinguish by re-checking running.
+      return {
+        ok: false,
+        error: `${match.name} doesn't have a window open yet — Bring to front or Relaunch, then the live view connects. If it is open, macOS may need Screen Recording permission for the app running Mac-and-chOS (System Settings > Privacy & Security > Screen Recording).`,
+      };
+    }
+    return { ok: false, error: `Live view of ${match.name} couldn't capture its window. macOS may need Screen Recording permission for the app running Mac-and-chOS (System Settings > Privacy & Security > Screen Recording).` };
+  }
+  // No swiftc: region capture only while the app is frontmost.
+  const front = await run(
+    "/usr/bin/osascript",
+    ["-e", 'tell application "System Events" to get name of first application process whose frontmost is true'],
+    15000,
+  );
+  if (!front.ok || front.stdout.trim().toLowerCase() !== match.name.toLowerCase()) {
+    return {
+      ok: false,
+      error: `Live view behind the desktop needs Apple's command line tools on this Mac (for window capture). ${match.name} is running — Bring to front shows it, or use the Web version tab.`,
+    };
+  }
+  const bounds = await run(
+    "/usr/bin/osascript",
+    [
+      "-e",
+      `tell application "System Events" to tell process ${asString(match.name)} to get {position, size} of front window`,
+    ],
+    15000,
+  );
+  const nums = bounds.stdout.match(/-?\d+/g)?.map(Number) ?? [];
+  if (!bounds.ok || nums.length < 4) {
+    return { ok: false, error: `${match.name} doesn't have a window open yet — Bring to front or Relaunch.` };
+  }
+  const [x, y, w, h] = nums;
+  const shot = await run(
+    "/usr/sbin/screencapture",
+    ["-x", "-t", "png", "-R", `${x},${y},${w},${h}`, outPath],
+    30000,
+  );
+  if (shot.ok && existsSync(outPath)) return { ok: true };
+  return {
+    ok: false,
+    error: `Live view of ${match.name} couldn't capture its window. macOS may need Screen Recording permission for the app running Mac-and-chOS (System Settings > Privacy & Security > Screen Recording).`,
+  };
+}
+
+async function winAppScreenshot(match, outPath) {
+  const script =
+    WIN_RESOLVE_PROC +
+    `
+if ($procs.Count -eq 0) { [Console]::Error.WriteLine("$env:MAC_AND_CHOS_APP_NAME doesn't have a window open yet - Bring to front or Relaunch, then the live view connects."); exit 2 }
+Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace MacAndChOS -Name Capture -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+'@
+$handle = $procs[0].MainWindowHandle
+$rect = New-Object MacAndChOS.Capture+RECT
+[MacAndChOS.Capture]::GetWindowRect($handle, [ref]$rect) | Out-Null
+$width = [Math]::Max(1, $rect.Right - $rect.Left)
+$height = [Math]::Max(1, $rect.Bottom - $rect.Top)
+$bmp = New-Object System.Drawing.Bitmap($width, $height)
+$gfx = [System.Drawing.Graphics]::FromImage($bmp)
+$hdc = $gfx.GetHdc()
+$ok = [MacAndChOS.Capture]::PrintWindow($handle, $hdc, 2)
+$gfx.ReleaseHdc($hdc)
+if (-not $ok) { $gfx.Dispose(); $bmp.Dispose(); [Console]::Error.WriteLine("Live view couldn't capture the $env:MAC_AND_CHOS_APP_NAME window."); exit 3 }
+$bmp.Save($env:MAC_AND_CHOS_SHOT_PATH, [System.Drawing.Imaging.ImageFormat]::Png)
+$gfx.Dispose(); $bmp.Dispose()
+`;
+  const r = await powershell(script, 30000, {
+    MAC_AND_CHOS_APP_PATH: match.path,
+    MAC_AND_CHOS_APP_NAME: match.name,
+    MAC_AND_CHOS_SHOT_PATH: outPath,
+  });
+  if (r.ok && existsSync(outPath)) return { ok: true };
+  return {
+    ok: false,
+    error:
+      r.stderr.trim() ||
+      `Live view of ${match.name} isn't available yet — Bring to front or Relaunch, then it connects.`,
+  };
+}
+
+async function handleAppScreenshot(url, res) {
+  const name = (url.searchParams.get("name") ?? "").trim();
+  const path = (url.searchParams.get("path") ?? "").trim();
+  if (!IS_MAC && !IS_WIN) {
+    return json(res, 501, {
+      available: false,
+      error: process.env.MAC_AND_CHOS_APPS_DIRS
+        ? "Live view needs the real app window on a Mac or Windows PC (test mode has no window to capture)."
+        : "Live view only works in the standalone app on a Mac or Windows PC.",
+    });
+  }
+  const match = await findScannedApp(name, path);
+  if (!match) {
+    return json(res, 404, { available: false, error: `"${name}" was not found on this computer.` });
+  }
+  const outPath = join(
+    tmpdir(),
+    `mac-and-chos-shot-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.png`,
+  );
+  try {
+    const result = IS_MAC
+      ? await macAppScreenshot(match, outPath)
+      : await winAppScreenshot(match, outPath);
+    if (!result.ok) return json(res, 503, { available: false, error: result.error });
+    const data = await readFile(outPath);
+    res.writeHead(200, {
+      "Content-Type": "image/png",
+      "Cache-Control": "no-store",
+    });
+    return res.end(data);
+  } catch (err) {
+    return json(res, 500, { available: false, error: String(err?.message ?? err) });
+  } finally {
+    await unlink(outPath).catch(() => {});
+  }
+}
+
 async function handleRunningApps(res) {
   if (IS_MAC) {
     const r = await run(
@@ -262,7 +554,7 @@ async function handleRunningApps(res) {
       15000,
     );
     const names = r.ok
-      ? r.stdout.split(",").map((n) => n.trim()).filter(Boolean)
+      ? r.stdout.split(",").map((n) => n.trim()).filter((n) => n && !isMacAndChOSApp(n))
       : [];
     return json(res, 200, { names });
   }
@@ -272,7 +564,7 @@ async function handleRunningApps(res) {
       15000,
     );
     const names = r.ok
-      ? r.stdout.split(/\r?\n/).map((n) => n.trim()).filter(Boolean)
+      ? r.stdout.split(/\r?\n/).map((n) => n.trim()).filter((n) => n && !isMacAndChOSApp(n))
       : [];
     return json(res, 200, { names });
   }
@@ -666,6 +958,29 @@ async function handleSpotifyLibrary(req, res) {
   } catch {
     return json(res, 200, { available: false, items: [], error: "No bundled Spotify library in this copy." });
   }
+}
+
+async function handleGmailMail(req, res) {
+  if (sessionEmail(req) !== OWNER_EMAIL)
+    return json(res, 200, { connected: false, email: "", syncedAt: "", messages: [], error: "Brian's account only." });
+  try {
+    const data = JSON.parse(await readFile(join(ROOT, "personal", "gmail-mail.json"), "utf8"));
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    return json(res, 200, {
+      connected: Boolean(data?.connected && messages.length),
+      email: data?.email ?? "", syncedAt: data?.syncedAt ?? "", messages,
+      error: messages.length ? "" : "The bundled Gmail copy is empty — a fresh ZIP from Muse includes your inbox.",
+    });
+  } catch {
+    return json(res, 200, { connected: false, email: "", syncedAt: "", messages: [],
+      error: "No Gmail copy bundled in this standalone copy — a fresh ZIP from Muse includes your Gmail inbox. Mail on this Mac still shows below." });
+  }
+}
+function ownerGate(req, res, kind) {
+  if (sessionEmail(req) === OWNER_EMAIL) return true;
+  json(res, 200, { available: false, threads: [], messages: [],
+    error: `Brian's ${kind} only shows on the Brianleviinalaska account — sign in as Brianleviinalaska to see received ${kind === "mail" ? "mail" : "messages"}.` });
+  return false;
 }
 
 // ---- Real app icons (Launchpad logos) ----
@@ -1079,41 +1394,89 @@ async function handleWebSearch(url, res) {
 }
 
 // ---- Real Messages / Mail history (received + sent outside) ----
-async function handleMessagesHistory(res) {
+// Modern macOS stores most message text in message.attributedBody (a
+// typedstream) with message.text NULL — filtering on text alone drops
+// nearly every received iMessage. Extract the NSString payload.
+function attributedBodyText(hex) {
+  if (!hex) return "";
+  try {
+    const buf = Buffer.from(hex, "hex");
+    const marker = buf.indexOf("NSString");
+    if (marker < 0) return "";
+    // After the class name: typedstream framing, then '+' (0x2b), then
+    // a length (1 byte, or 0x81 + uint16 LE, or 0x82 + uint32 LE),
+    // then the UTF-8 text.
+    for (let i = marker + 8; i < Math.min(buf.length, marker + 40); i++) {
+      if (buf[i] !== 0x2b) continue;
+      let len = buf[i + 1]; let off = i + 2;
+      if (len === 0x81) { len = buf.readUInt16LE(off); off += 2; }
+      else if (len === 0x82) { len = buf.readUInt32LE(off); off += 4; }
+      if (len > 0 && off + len <= buf.length)
+        return buf.subarray(off, off + len).toString("utf8");
+    }
+    return "";
+  } catch { return ""; }
+}
+async function handleMessagesHistory(req, res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MESSAGES_FIXTURE");
   if (fixture) return json(res, 200, fixture);
+  if (!ownerGate(req, res, "messages")) return;
   if (!IS_MAC) return json(res, 200, { available: false, threads: [], error: IS_WIN ? "Real iMessage history needs the Messages app on a Mac — there is no Messages app on Windows, so Messages stays local here." : "Real iMessage history only works in the standalone app on your Mac." });
-  const db = join(homedir(), "Library", "Messages", "chat.db");
+  const src = join(homedir(), "Library", "Messages", "chat.db");
+  // Query a copy (db + WAL) so recent received messages still in the
+  // write-ahead log are visible and Messages' lock never blocks us.
+  const dir = await mkdtemp(join(tmpdir(), "mac-and-chos-chat-")).catch(() => "");
+  let db = src;
+  if (dir) {
+    try {
+      await copyFile(src, join(dir, "chat.db"));
+      for (const ext of ["-wal", "-shm"])
+        await copyFile(src + ext, join(dir, "chat.db" + ext)).catch(() => {});
+      db = join(dir, "chat.db");
+    } catch { db = src; }
+  }
   const sql = [
-    "SELECT c.ROWID, COALESCE(c.display_name,''), COALESCE(h.id,''),",
-    " m.ROWID, COALESCE(m.text,''), m.date, m.is_from_me",
+    "SELECT c.ROWID AS chatId, COALESCE(c.display_name,'') AS displayName,",
+    " COALESCE((SELECT GROUP_CONCAT(h2.id, ', ') FROM chat_handle_join chj",
+    "   JOIN handle h2 ON h2.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID),'') AS handles,",
+    " COALESCE(h.id,'') AS sender, m.ROWID AS msgId, COALESCE(m.text,'') AS text,",
+    " COALESCE(hex(m.attributedBody),'') AS abHex, m.date AS dateRaw, m.is_from_me AS fromMe",
     "FROM message m",
     "JOIN chat_message_join cmj ON cmj.message_id = m.ROWID",
     "JOIN chat c ON c.ROWID = cmj.chat_id",
     "LEFT JOIN handle h ON h.ROWID = m.handle_id",
-    "WHERE m.text IS NOT NULL AND m.text <> ''",
-    "ORDER BY m.date DESC LIMIT 2000;",
+    "WHERE (m.text IS NOT NULL AND m.text <> '') OR m.attributedBody IS NOT NULL",
+    "ORDER BY m.date DESC LIMIT 3000;",
   ].join(" ");
-  const r = await run("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", db, sql], 30000);
+  const r = await run("/usr/bin/sqlite3", ["-readonly", "-json", db, sql], 30000);
+  if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
   if (!r.ok) {
+    const detail = (r.stderr || "").trim().split("\n")[0]?.slice(0, 200) ?? "";
     return json(res, 200, {
       available: false, threads: [],
-      error: "Couldn't read Messages history. macOS may need Full Disk Access for Terminal/Bun (System Settings > Privacy & Security > Full Disk Access), then reopen Messages.",
+      error: `Couldn't read Messages history${detail ? ` (${detail})` : ""}. macOS may need Full Disk Access for the app that launched Mac-and-chOS (System Settings > Privacy & Security > Full Disk Access — add Terminal, Bun, or Mac-and-chOS), then tap Refresh conversations.`,
     });
   }
+  let rows = [];
+  try { rows = JSON.parse(r.stdout || "[]"); } catch { rows = []; }
   const byChat = new Map();
-  for (const line of r.stdout.split("\n")) {
-    if (!line.trim()) continue;
-    const [chatId, displayName, handle, msgId, text, dateRaw, fromMe] = line.split("\t");
-    if (!chatId || !text) continue;
-    // chat.db dates: ns (new) or s (old) since 2001-01-01.
-    let ts = Number(dateRaw) || 0;
+  for (const row of rows) {
+    const text = (row.text || "").trim() || attributedBodyText(row.abHex).trim();
+    if (!row.chatId || !text) continue;
+    let ts = Number(row.dateRaw) || 0;
     if (ts > 1e17) ts = ts / 1e6; else if (ts > 1e14) ts = ts / 1e3; else ts = ts * 1000;
     const date = new Date(ts + 978307200000).toISOString();
-    if (!byChat.has(chatId)) {
-      byChat.set(chatId, { id: `chat:${chatId}`, name: displayName || handle || "Conversation", handle: handle || displayName || "", messages: [] });
+    if (!byChat.has(row.chatId)) {
+      const handle = row.handles || row.sender || "";
+      byChat.set(row.chatId, {
+        id: `chat:${row.chatId}`,
+        name: row.displayName || handle || "Conversation",
+        handle, messages: [],
+      });
     }
-    byChat.get(chatId).messages.push({ id: msgId, text, date, fromMe: fromMe === "1" });
+    byChat.get(row.chatId).messages.push({
+      id: String(row.msgId), text, date, fromMe: row.fromMe === 1,
+    });
   }
   const threads = [...byChat.values()]
     .map((t) => ({ ...t, messages: t.messages.sort((a, b) => a.date.localeCompare(b.date)).slice(-100) }))
@@ -1121,55 +1484,123 @@ async function handleMessagesHistory(res) {
     .slice(0, 50);
   return json(res, 200, { available: true, threads });
 }
-async function handleMailHistory(res) {
+async function handleMailHistory(req, res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MAIL_FIXTURE");
   if (fixture) return json(res, 200, fixture);
+  if (!ownerGate(req, res, "mail")) return;
   if (!IS_MAC) return json(res, 200, { available: false, messages: [], error: IS_WIN ? "Real Mail history comes from the Mail app on a Mac. On Windows this mailbox is local only." : "Real Mail history only works in the standalone app on your Mac." });
-  // AppleScript: recent messages from Inbox/Sent/Drafts/Trash of the
-  // first account, tab-delimited with unit/record separators escaped.
+  // Every Mail account (the old first-account-only read hid Brian's
+  // Gmail when another account sorted first), per-field try blocks so
+  // one unreadable field never drops a whole received message, and a
+  // component-built date (the «class isot» coercion silently failed
+  // per message on some macOS versions -> available but empty).
   const script = `
 set out to ""
 set sep to character id 31
 set rec to character id 30
 tell application "Mail"
-  set acct to first account
-  set boxes to {{"inbox", inbox}, {"sent", sent mailbox}, {"drafts", drafts mailbox}, {"trash", trash mailbox}}
-  repeat with pair in boxes
-    set boxName to item 1 of pair
-    set mbox to item 2 of pair
-    set msgs to messages 1 thru (min(50, count of messages of mbox)) of mbox
-    repeat with m in msgs
+  set acctNames to ""
+  repeat with acct in accounts
+    set acctName to ""
+    try
+      set acctName to name of acct
+    end try
+    set acctNames to acctNames & acctName & ", "
+    set boxes to {}
+    try
+      set end of boxes to {"inbox", inbox of acct}
+    end try
+    try
+      set end of boxes to {"sent", sent mailbox of acct}
+    end try
+    try
+      set end of boxes to {"drafts", drafts mailbox of acct}
+    end try
+    try
+      set end of boxes to {"trash", trash mailbox of acct}
+    end try
+    repeat with pair in boxes
+      set boxName to item 1 of pair
+      set mbox to item 2 of pair
+      set total to 0
       try
-        set bodyText to content of m
-        if (length of bodyText) > 4000 then set bodyText to text 1 thru 4000 of bodyText
-        set out to out & boxName & sep & (id of m as text) & sep & (sender of m) & sep & (subject of m) & sep & ((date received of m) as «class isot» as text) & sep & (read status of m as text) & sep & bodyText & rec
+        set total to count of messages of mbox
       end try
+      if total > 0 then
+        set take to total
+        if take > 100 then set take to 100
+        set msgs to messages 1 thru take of mbox
+        repeat with m in msgs
+          set mid to ""
+          set senderText to ""
+          set subjectText to ""
+          set dateText to ""
+          set readText to "true"
+          set toText to ""
+          set bodyText to ""
+          try
+            set mid to id of m as text
+          end try
+          try
+            set senderText to sender of m
+          end try
+          try
+            set subjectText to subject of m
+          end try
+          try
+            set d to date received of m
+            set dateText to (year of d as text) & "-" & text -2 thru -1 of ("0" & ((month of d) as integer as text)) & "-" & text -2 thru -1 of ("0" & (day of d as text)) & "T" & text -2 thru -1 of ("0" & (hours of d as text)) & ":" & text -2 thru -1 of ("0" & (minutes of d as text)) & ":" & text -2 thru -1 of ("0" & (seconds of d as text))
+          end try
+          try
+            set readText to read status of m as text
+          end try
+          try
+            set toText to address of first to recipient of m
+          end try
+          try
+            set bodyText to content of m
+            if (length of bodyText) > 4000 then set bodyText to text 1 thru 4000 of bodyText
+          end try
+          set out to out & boxName & sep & acctName & sep & mid & sep & senderText & sep & toText & sep & subjectText & sep & dateText & sep & readText & sep & bodyText & rec
+        end repeat
+      end if
     end repeat
   end repeat
-  return (name of acct) & rec & out
+  return acctNames & rec & out
 end tell`;
-  const r = await run("/usr/bin/osascript", ["-e", script], 90000);
+  const r = await run("/usr/bin/osascript", ["-e", script], 120000);
   if (!r.ok) {
+    const detail = (r.stderr || "").trim().split("\n")[0]?.slice(0, 200) ?? "";
     return json(res, 200, {
       available: false, messages: [],
-      error: "Couldn't read Mail history. Check Automation permission for Terminal/Bun (System Settings > Privacy & Security > Automation), then reopen Mail.",
+      error: `Couldn't read Mail history${detail ? ` (${detail})` : ""}. Check Automation permission for the app that launched Mac-and-chOS (System Settings > Privacy & Security > Automation > Mail), make sure your Gmail account is added in Mail, then tap Refresh.`,
     });
   }
   const [account, ...records] = r.stdout.split("\x1e");
   const messages = [];
   for (const record of records) {
     const parts = record.replace(/^\n/, "").split("\x1f");
-    if (parts.length < 7) continue;
-    const [box, id, from, subject, date, read, ...bodyParts] = parts;
+    if (parts.length < 9) continue;
+    const [box, acctName, id, from, to, subject, date, read, ...bodyParts] = parts;
     const body = bodyParts.join("\x1f").trim();
     messages.push({
-      id: `mail:${box}:${id}`, box, from, to: "", cc: "", subject,
-      body, snippet: body.slice(0, 140),
+      id: `mail:${acctName}:${box}:${id}`, box, account: acctName, from, to, cc: "",
+      subject, body, snippet: body.slice(0, 140),
       date: Number.isNaN(Date.parse(date)) ? new Date().toISOString() : new Date(date).toISOString(),
       unread: read !== "true", starred: false, attachments: [],
     });
   }
-  return json(res, 200, { available: true, account: (account ?? "").trim(), messages });
+  messages.sort((a, b) => b.date.localeCompare(a.date));
+  const perBox = { inbox: 0, sent: 0, drafts: 0, trash: 0 };
+  const capped = messages.filter((m) => (perBox[m.box] = (perBox[m.box] ?? 0) + 1) <= 80);
+  return json(res, 200, {
+    available: true,
+    account: (account ?? "").replace(/, $/, "").trim(),
+    messages: capped,
+    error: capped.length === 0
+      ? "Mail on this Mac returned no messages — check your Gmail account is added and signed in in the Mail app, then tap Refresh."
+      : "",
+  });
 }
 
 // ---- Spotify bridge + full-track matching (standalone only) ----
@@ -1454,9 +1885,10 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "POST" && path === "/api/register-session") return await handleRegisterSession(req, res);
     if (req.method === "GET" && path === "/api/spotify-library") return await handleSpotifyLibrary(req, res);
+    if (req.method === "GET" && path === "/api/gmail-mail") return await handleGmailMail(req, res);
     if (req.method === "GET" && path === "/api/app-icon") return await handleAppIcon(url, res);
-    if (req.method === "GET" && path === "/api/messages-history") return await handleMessagesHistory(res);
-    if (req.method === "GET" && path === "/api/mail-history") return await handleMailHistory(res);
+    if (req.method === "GET" && path === "/api/messages-history") return await handleMessagesHistory(req, res);
+    if (req.method === "GET" && path === "/api/mail-history") return await handleMailHistory(req, res);
     if (req.method === "GET" && path === "/api/messages-bridge") {
       return json(res, 200, { available: IS_MAC, app: "Messages" });
     }
@@ -1464,6 +1896,8 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { available: IS_MAC, app: "Mail" });
     }
     if (req.method === "POST" && path === "/launch-app") return await handleLaunch(req, res);
+    if (req.method === "POST" && path === "/api/app-control") return await handleAppControl(req, res);
+    if (req.method === "GET" && path === "/api/app-screenshot") return await handleAppScreenshot(url, res);
     if (req.method === "POST" && path === "/api/reveal-app") return await handleRevealApp(req, res);
     if (req.method === "GET" && path === "/api/running-apps") return await handleRunningApps(res);
     if (req.method === "POST" && path === "/api/fetch-page") return await handleFetchPage(req, res);

@@ -5,8 +5,10 @@
 </p>
 
 > The button above downloads the whole Muse repo as a ZIP (all of Brian's
-> apps), not just this one. This is a downloadable ZIP with a double-click
-> launcher — not a signed/notarized App Store app. See the Mac steps below.
+> apps), not just this one. The package includes **Mac-and-chOS.app** —
+> a real openable application with its own logo for your Mac's Dock —
+> but it is not a signed/notarized App Store app, so macOS asks once
+> before first opening it. See the Dock steps below.
 
 A full macOS-style desktop that runs in your browser. It starts signed
 out — nobody is on Brianleviinalaska's account by default. Brian signs
@@ -64,9 +66,24 @@ runs on your own Mac, its local server scans your Applications folders
 (`/Applications`, `~/Applications`, `/System/Applications`) and the
 apps screen, Finder Applications, and Spotlight auto-reflect the apps
 actually on your computer after you sign in — no typing, no import.
-Clicking a mirrored app in Launchpad launches the real app. (The Muse
-space cannot scan your physical Mac; there, importing the sync-script
-file is the fallback.) Bluetooth lists this Mac's already-paired
+Clicking a local app in Launchpad, Finder Applications, Spotlight, or
+the App Store opens it **in a window on the Mac-and-chOS desktop** —
+not just externally. The window launches the real app (in the
+background on a Mac, so this desktop stays in front) and streams a
+**live view** of its actual window inside, with Bring to front,
+Relaunch, Show in Finder/Explorer, and Quit controls. Web-capable
+apps also have a **Web version** tab that loads their official web
+app right in the window (Discord, Slack, Notion, Canva, VS Code,
+Roblox, WhatsApp, Figma, Dropbox, Microsoft/Google/Apple web apps,
+and more; unknown apps can find and remember one from inside their
+window). If live capture isn't available — macOS may ask for Screen
+Recording permission for the app running Mac-and-chOS, and the Mac
+live view behind the desktop uses Apple's command line tools when
+present — the window says so plainly and still shows the app, its
+running state, and its controls. Local apps are never pinned in the
+Dock inside Mac-and-chOS. (The Muse space cannot scan your physical
+Mac; there, importing the sync-script file is the fallback, and local
+apps open in-window with their web version.) Bluetooth lists this Mac's already-paired
 devices (connect/disconnect/forget and radio power use blueutil if
 installed: `brew install blueutil`), and Wi-Fi lists and joins this
 Mac's real networks (passwords are used once and never stored).
@@ -92,11 +109,16 @@ and session tokens only as hashes with an expiry.
 Note on Mail and Messages: in the Muse space, Mail on Brian's
 account is wired to his real Gmail (inbox/sent/drafts/trash sync,
 including received mail and mail sent from outside Mac-and-chOS;
-other accounts never see it). This standalone copy has no Gmail
-access — instead it reads your real Mail history (received and sent)
-from the Mail app on your Mac and sends through it. Messages opens
-with an iMessage sign-in (Apple Account email and phone number, never
-a password; change or sign out in System Settings > Messages) — in
+other accounts never see it). Brian's personal ZIP also bundles a
+synced copy of that Gmail (`personal/gmail-mail.json`, owner account
+only, never GitHub) so standalone Mail opens on his received inbox
+too, merged with live Mail history (received and sent, every Mail
+account) read from the Mail app on your Mac; sending goes through
+that Mail app. Both apps show their sync status and the exact reason
+when history can't be read (permissions, wrong account) instead of
+an empty list. Messages never hides conversations behind its
+iMessage identity form (Apple Account email and phone number, never
+a password; set/change it in the app or System Settings > Messages) — in
 the space messages stay local, and standalone reads your real
 Messages history (chat.db; macOS may require Full Disk Access for
 Terminal/Bun) and sends through the real Messages app, which is
@@ -113,6 +135,45 @@ none of it; without it, search, previews, full-song playback from
 0:00, and the "On this Mac-and-chOS" library still work.
 
 Contributor: Meta Muse.
+
+## Put Mac-and-chOS on your Dock (Mac app)
+
+Mac-and-chOS is an openable application with its own logo:
+**`Mac-and-chOS.app`** is in this folder, self-contained (the desktop
+lives inside the app), so it keeps working wherever you put it.
+
+1. Drag **`Mac-and-chOS.app`** to your **Applications** folder, then
+   drag it from Applications onto your **Dock** — or drag it straight
+   from this folder onto the Dock and leave the folder where it is.
+2. Click the Mac-and-chOS logo in your Dock. The desktop starts in
+   the background and opens in your browser, signed out at the login
+   screen as always. Clicking the Dock icon again reopens it.
+   - First time only, macOS may say it can't verify the app
+     (Gatekeeper, because it isn't notarized): right-click (or
+     Control-click) `Mac-and-chOS.app`, choose **Open**, then **Open**
+     again. If there is no Open option, go to **System Settings >
+     Privacy & Security** and click **Open Anyway** next to
+     Mac-and-chOS, then click the Dock icon again.
+   - If neither Bun nor Node is installed for your Mac account, the
+     app asks once and installs Bun for you, then opens.
+3. The desktop keeps running in the background so reopening is
+   instant. To stop it, double-click **`Stop Mac-and-chOS.command`**
+   in this folder.
+
+Mac-and-chOS itself never appears in the Dock **inside** Mac-and-chOS
+(or its Launchpad/Applications/Spotlight): the app and logo are for
+your physical computer's Dock only.
+
+## Put Mac-and-chOS on your taskbar (Windows)
+
+1. Double-click **`Install Mac-and-chOS (Windows).bat`**. It creates a
+   **Mac-and-chOS** shortcut with its logo in your Start Menu and on
+   your Desktop.
+2. Right-click the Mac-and-chOS shortcut and choose **Pin to
+   taskbar**. Clicking it starts the desktop in the background and
+   opens it in your browser; clicking again reopens it.
+3. To stop the background desktop, double-click
+   **`Stop Mac-and-chOS (Windows).bat`**.
 
 ## Open on a Mac (easiest: double-click)
 

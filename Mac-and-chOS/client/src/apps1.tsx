@@ -39,6 +39,7 @@ MirroredContextMenu,
 mirroredHostLabel,
 downloadSyncScript,
 makeMirroredApp,
+isMacAndChOSApp,
 parseAppsImport,
 FileGlyph,
 childrenOf,
@@ -148,7 +149,7 @@ export function MirroredAppsControls({
           <p className="font-semibold">Auto-mirror your Mac's apps</p>
           <p className={`mt-1 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
             {os.localMacApps
-              ? "This standalone Mac-and-chOS is running on your Mac, so your real apps from /Applications, ~/Applications, and /System/Applications appear here automatically — and clicking one launches it. The import below is only a fallback."
+              ? "This standalone Mac-and-chOS is running on your Mac, so your real apps from /Applications, ~/Applications, and /System/Applications appear here automatically — and clicking one opens it in a window on this Mac-and-chOS desktop, with a live view of the real app. The import below is only a fallback."
               : "The Muse space can't scan your physical Mac's Applications folders. Run this one script on your Mac and it lists every app for you — then import the file here and they all appear at once. (The standalone version on your Mac syncs automatically.)"}
           </p>
           <ol className={`mt-2 list-decimal space-y-1 pl-5 leading-relaxed ${dark ? "text-white/85" : "text-[var(--win-dim)]"}`}>
@@ -186,6 +187,12 @@ export function MirroredAppsControls({
             const clean = name.trim();
             if (!clean) {
               setMessage("Type the app's name as it appears on your Mac.");
+              return;
+            }
+            if (isMacAndChOSApp(clean)) {
+              setMessage(
+                "Mac-and-chOS itself stays out of here — its app and logo go on your real computer's Dock, not inside Mac-and-chOS.",
+              );
               return;
             }
             const added = os.addMirroredApps([{ name: clean, color, symbol }], "manual");

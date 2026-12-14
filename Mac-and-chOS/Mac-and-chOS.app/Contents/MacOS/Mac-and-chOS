@@ -1,0 +1,94 @@
+#!/bin/bash
+# Mac-and-chOS.app — the openable application for Brian's real Mac Dock.
+# Double-clicking (or clicking its Dock icon) starts the Mac-and-chOS
+# desktop server in the background if needed, then opens the desktop
+# in the browser. Clicking again just reopens/focuses the desktop.
+# The desktop itself never shows this app in its own internal Dock.
+set -u
+
+URL="http://127.0.0.1:5181/"
+LOG_DIR="$HOME/Library/Logs"
+LOG_FILE="$LOG_DIR/Mac-and-chOS.log"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONTENTS_DIR="$(dirname "$SCRIPT_DIR")"
+APP_BUNDLE="$(dirname "$CONTENTS_DIR")"
+PAYLOAD="$CONTENTS_DIR/Resources/Mac-and-chOS"
+# Fallback: an .app sitting next to the standalone folder's files.
+if [ ! -f "$PAYLOAD/server.mjs" ] && [ -f "$(dirname "$APP_BUNDLE")/server.mjs" ]; then
+  PAYLOAD="$(dirname "$APP_BUNDLE")"
+fi
+
+export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+is_running() {
+  /usr/bin/curl -fsS --max-time 2 "${URL}api/host-info" 2>/dev/null | /usr/bin/grep -q '"standalone"'
+}
+
+dialog() {
+  /usr/bin/osascript -e "display dialog \"$1\" with title \"Mac-and-chOS\" buttons {\"OK\"} default button \"OK\" with icon note" >/dev/null 2>&1 || true
+}
+
+# Already running (from this app or START.command): just open it.
+if is_running; then
+  /usr/bin/open "$URL"
+  exit 0
+fi
+
+find_tool() {
+  local name="$1"; shift
+  if command -v "$name" >/dev/null 2>&1; then command -v "$name"; return 0; fi
+  local p
+  for p in "$@"; do
+    if [ -x "$p" ]; then echo "$p"; return 0; fi
+  done
+  return 1
+}
+
+RUNTIME="$(find_tool node /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node "$HOME/.local/bin/node")"
+if [ -z "$RUNTIME" ]; then
+  RUNTIME="$(find_tool bun "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun "$HOME/.local/bin/bun")"
+fi
+
+if [ -z "$RUNTIME" ]; then
+  choice="$(/usr/bin/osascript -e 'display dialog "Mac-and-chOS needs Bun (free) to run, and it is not installed for this Mac user account yet. Install Bun now, then Mac-and-chOS will open automatically?" with title "Mac-and-chOS" buttons {"Cancel", "Install Bun"} default button "Install Bun" with icon note' -e 'button returned of result' 2>/dev/null || echo Cancel)"
+  if [ "$choice" != "Install Bun" ]; then
+    exit 0
+  fi
+  echo "Installing Bun..." >>"$LOG_FILE"
+  bun_url="https://bun.""sh/install"
+  if ! /usr/bin/curl -fsSL "$bun_url" | /bin/bash >>"$LOG_FILE" 2>&1; then
+    dialog "Bun install failed. Check your internet connection, then open Mac-and-chOS again. Details are in ~/Library/Logs/Mac-and-chOS.log."
+    exit 1
+  fi
+  RUNTIME="$(find_tool bun "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun "$HOME/.local/bin/bun")"
+  if [ -z "$RUNTIME" ]; then
+    dialog "Bun installed but could not be found. Open Mac-and-chOS again, or run START.command from the Mac-and-chOS folder."
+    exit 1
+  fi
+fi
+
+if [ ! -f "$PAYLOAD/server.mjs" ] || [ ! -f "$PAYLOAD/dist/index.html" ]; then
+  dialog "Mac-and-chOS could not find its desktop files inside the app. Re-download the Mac-and-chOS ZIP and drag the fresh Mac-and-chOS.app to your Dock."
+  exit 1
+fi
+
+cd "$PAYLOAD" || exit 1
+echo "Starting Mac-and-chOS with $RUNTIME" >>"$LOG_FILE"
+nohup "$RUNTIME" server.mjs >>"$LOG_FILE" 2>&1 &
+SERVER_PID=$!
+
+for _ in $(seq 1 60); do
+  if is_running; then
+    /usr/bin/open "$URL"
+    exit 0
+  fi
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+done
+
+dialog "Mac-and-chOS could not start. If something else is using port 5181, close it and try again. Details are in ~/Library/Logs/Mac-and-chOS.log."
+exit 1
