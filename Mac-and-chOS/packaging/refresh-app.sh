@@ -12,13 +12,19 @@ cd "$(dirname "$0")/.."
 APP="Mac-and-chOS.app"
 PAYLOAD="$APP/Contents/Resources/Mac-and-chOS"
 
-# Launcher + Info.plist are canonical in packaging/ so a refresh can
-# never resurrect an old launcher (the pre-launchd launcher spawned
-# the server as a child of the script app and failed to bind
-# 127.0.0.1:5181 on Brian's Mac while Terminal worked).
-mkdir -p "$APP/Contents/MacOS" "$PAYLOAD"
+# Launcher + Info.plist + native-window source are canonical in
+# packaging/ so a refresh can never resurrect an old launcher (the
+# pre-launchd launcher spawned the server as a child of the script
+# app and failed to bind 127.0.0.1:5181 on Brian's Mac while
+# Terminal worked). The window itself is compiled on Brian's Mac on
+# first launch (swiftc), so no prebuilt binary ships; remove any
+# stale compiled window so a refresh never pairs new source with
+# an old binary.
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$PAYLOAD"
 cp packaging/Mac-and-chOS-launcher.sh "$APP/Contents/MacOS/Mac-and-chOS"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
+cp packaging/Mac-and-chOSWindow.swift "$APP/Contents/Resources/Mac-and-chOSWindow.swift"
+rm -f "$APP/Contents/MacOS/Mac-and-chOSWindow"
 chmod +x "$APP/Contents/MacOS/Mac-and-chOS"
 rm -rf "$PAYLOAD/dist" "$PAYLOAD/personal"
 cp server.mjs "$PAYLOAD/server.mjs"

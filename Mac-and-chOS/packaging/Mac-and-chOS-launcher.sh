@@ -2,8 +2,18 @@
 # Mac-and-chOS.app — the openable application for Brian's real Mac Dock.
 # Double-clicking (or clicking its Dock icon) starts the Mac-and-chOS
 # desktop server in the background if needed, then opens the desktop
-# in the browser. Clicking again just reopens/focuses the desktop.
+# in its OWN app window (a native WKWebView window with the
+# Mac-and-chOS title/logo and its own Dock running dot — not a
+# Chrome/browser tab). Clicking again focuses that window.
 # The desktop itself never shows this app in its own internal Dock.
+#
+# The window is packaging/Mac-and-chOSWindow.swift, bundled in the
+# .app and compiled on this Mac on first launch with swiftc from
+# Apple's Command Line Tools (install-free, like the Bluetooth
+# helper), then cached inside the bundle. If swiftc is unavailable
+# the launcher offers the Command Line Tools install and opens the
+# browser for that launch only, saying so plainly. Set
+# MAC_AND_CHOS_BROWSER=1 to force the old browser behavior.
 #
 # Why the server is started through launchd instead of directly:
 # on Brian's Mac the old launcher spawned Bun as a child of this
@@ -37,6 +47,8 @@ OPEN="${MAC_AND_CHOS_OPEN:-/usr/bin/open}"
 OSASCRIPT="${MAC_AND_CHOS_OSASCRIPT:-/usr/bin/osascript}"
 LAUNCHCTL="${MAC_AND_CHOS_LAUNCHCTL:-/bin/launchctl}"
 LSOF="${MAC_AND_CHOS_LSOF:-/usr/sbin/lsof}"
+SWIFTC="${MAC_AND_CHOS_SWIFTC:-}"
+CODESIGN="${MAC_AND_CHOS_CODESIGN:-/usr/bin/codesign}"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >>"$LOG_FILE" 2>/dev/null || true; }
 
@@ -59,7 +71,121 @@ dialog() {
   "$OSASCRIPT" -e "display dialog \"$1\" with title \"Mac-and-chOS\" buttons {\"OK\"} default button \"OK\" with icon note" >/dev/null 2>&1 || true
 }
 
-open_desktop() { "$OPEN" "$URL" >/dev/null 2>&1 || true; }
+# --- The native app window -------------------------------------------
+# Source ships in the bundle; the compiled window lives next to this
+# launcher in Contents/MacOS (so macOS ties its Dock icon/dot to
+# this app), or in Application Support when the bundle is read-only
+# (translocated from Downloads). A hash stamp in Application Support
+# decides when a newer bundled source needs recompiling.
+WINDOW_SOURCE="$CONTENTS_DIR/Resources/Mac-and-chOSWindow.swift"
+WINDOW_BIN_BUNDLE="$SCRIPT_DIR/Mac-and-chOSWindow"
+WINDOW_BIN_SUPPORT="$SUPPORT_DIR/Mac-and-chOSWindow"
+WINDOW_STAMP="$SUPPORT_DIR/window-source.sha"
+
+window_source_hash() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$WINDOW_SOURCE" 2>/dev/null | cut -d' ' -f1
+  else
+    cksum "$WINDOW_SOURCE" 2>/dev/null | cut -d' ' -f1
+  fi
+}
+
+find_swiftc() {
+  if [ -n "$SWIFTC" ]; then
+    [ -x "$SWIFTC" ] && { echo "$SWIFTC"; return 0; }
+    return 1
+  fi
+  # /usr/bin/swiftc is only a stub until the Command Line Tools are
+  # installed; xcode-select -p fails in that state, so gate on it
+  # instead of triggering the install prompt by probing the stub.
+  /usr/bin/xcode-select -p >/dev/null 2>&1 || return 1
+  command -v swiftc 2>/dev/null || return 1
+}
+
+# Prints the window binary path on success.
+ensure_window_binary() {
+  [ "${MAC_AND_CHOS_BROWSER:-}" = "1" ] && return 1
+  [ -f "$WINDOW_SOURCE" ] || return 1
+  local hash stamp bin swiftc tmp
+  hash="$(window_source_hash)"
+  stamp="$(cat "$WINDOW_STAMP" 2>/dev/null || echo "")"
+  for bin in "$WINDOW_BIN_BUNDLE" "$WINDOW_BIN_SUPPORT"; do
+    if [ -x "$bin" ] && [ -n "$hash" ] && [ "$stamp" = "$hash $bin" ]; then
+      echo "$bin"
+      return 0
+    fi
+  done
+  swiftc="$(find_swiftc)" || {
+    # No compiler, but a previously built window still beats Chrome.
+    for bin in "$WINDOW_BIN_BUNDLE" "$WINDOW_BIN_SUPPORT"; do
+      if [ -x "$bin" ]; then
+        log "swiftc unavailable; reusing existing native window at $bin"
+        echo "$bin"
+        return 0
+      fi
+    done
+    return 2
+  }
+  tmp="$SUPPORT_DIR/Mac-and-chOSWindow.tmp.$$"
+  log "compiling native app window with $swiftc"
+  if ! "$swiftc" -O -framework Cocoa -framework WebKit \
+      -o "$tmp" "$WINDOW_SOURCE" >>"$LOG_FILE" 2>&1; then
+    log "native window compile failed; see errors above"
+    rm -f "$tmp" 2>/dev/null || true
+    for bin in "$WINDOW_BIN_BUNDLE" "$WINDOW_BIN_SUPPORT"; do
+      if [ -x "$bin" ]; then
+        log "reusing existing native window at $bin"
+        echo "$bin"
+        return 0
+      fi
+    done
+    return 3
+  fi
+  chmod +x "$tmp" 2>/dev/null || true
+  # Ad-hoc signature: locally compiled code runs without Gatekeeper
+  # quarantine; signing gives it a stable identity for privacy
+  # prompts (local network, Automation) across recompiles.
+  "$CODESIGN" --force --sign - "$tmp" >>"$LOG_FILE" 2>&1 || true
+  bin=""
+  if cp "$tmp" "$WINDOW_BIN_BUNDLE" 2>/dev/null; then
+    bin="$WINDOW_BIN_BUNDLE"
+  elif cp "$tmp" "$WINDOW_BIN_SUPPORT" 2>/dev/null; then
+    bin="$WINDOW_BIN_SUPPORT"
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  [ -n "$bin" ] || return 3
+  chmod +x "$bin" 2>/dev/null || true
+  echo "$hash $bin" >"$WINDOW_STAMP" 2>/dev/null || true
+  log "native app window ready at $bin"
+  echo "$bin"
+  return 0
+}
+
+open_desktop() {
+  local bin status choice
+  bin="$(ensure_window_binary)"
+  status=$?
+  if [ "$status" -eq 0 ] && [ -n "$bin" ]; then
+    # Detached GUI process: own window, own Dock icon/running dot.
+    # Relaunching it focuses the existing window (single instance
+    # is enforced inside the wrapper).
+    MAC_AND_CHOS_ICON="$CONTENTS_DIR/Resources/AppIcon.icns" \
+      nohup "$bin" >>"$LOG_FILE" 2>&1 &
+    return 0
+  fi
+  if [ "$status" -eq 2 ] && [ "${MAC_AND_CHOS_NO_WINDOW_DIALOG:-}" != "1" ]; then
+    # No swiftc yet: offer the one-time free install, and be honest
+    # that this launch falls back to the browser.
+    choice="$("$OSASCRIPT" -e 'display dialog "Mac-and-chOS opens in its own app window, which is built once on this Mac with Apple'\''s free Command Line Tools. They are not installed yet. Install them now (a few minutes), then click the Mac-and-chOS Dock icon again for the app window? For now Mac-and-chOS will open in your browser." with title "Mac-and-chOS" buttons {"Open in Browser", "Install Tools"} default button "Install Tools" with icon note' -e 'button returned of result' 2>/dev/null || echo "")"
+    if [ "$choice" = "Install Tools" ]; then
+      log "starting Command Line Tools install for native window"
+      /usr/bin/xcode-select --install >/dev/null 2>&1 || true
+    fi
+  elif [ "$status" -ne 1 ]; then
+    log "native window unavailable (status $status); opening browser this launch"
+  fi
+  "$OPEN" "$URL" >/dev/null 2>&1 || true
+}
 
 # Who holds port 5181, if anyone? Prints "pid<TAB>command".
 port_holder() {
@@ -255,8 +381,8 @@ PLIST
 
 # Wait for the server to answer. Also succeed if our server holds the
 # port but this launcher's own curl cannot reach it (privacy rules
-# can block the launcher's outgoing loopback check while the browser
-# connects fine) — opening the browser is the real test then.
+# can block the launcher's outgoing loopback check while the app
+# window connects fine) — opening the window is the real test then.
 wait_for_server() {
   local i holder cmd
   for i in $(seq 1 40); do
@@ -268,7 +394,7 @@ wait_for_server() {
         # waiting longer will not free the port.
         if ! holder_is_ours "$cmd"; then return 1; fi
         if [ "$i" -ge 12 ]; then
-          log "server holds port 5181 but launcher curl check failed; opening browser anyway"
+          log "server holds port 5181 but launcher curl check failed; opening app window anyway"
           return 0
         fi
       }

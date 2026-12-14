@@ -27,7 +27,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Mac-and-chOS runs its desktop on this Mac at 127.0.0.1:5181 and checks that local server before opening it in your browser.</string>
+	<string>Mac-and-chOS runs its desktop on this Mac at 127.0.0.1:5181 and opens it in its own Mac-and-chOS app window.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocationUsageDescription</key>

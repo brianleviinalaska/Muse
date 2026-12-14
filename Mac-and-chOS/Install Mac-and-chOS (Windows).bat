@@ -1,6 +1,7 @@
 @echo off
 rem Install Mac-and-chOS as an openable Windows app: creates a
 rem Start Menu + Desktop shortcut named Mac-and-chOS with its logo.
+rem It opens in its own app window (Edge app mode), not a browser tab.
 rem Right-click the shortcut and choose "Pin to taskbar" to keep it
 rem on the taskbar. It never appears inside Mac-and-chOS itself.
 setlocal

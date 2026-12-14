@@ -485,6 +485,16 @@ export function MailApp({ os }: AppProps) {
       if (labels.includes("SENT")) boxes.push("sent");
       if (labels.includes("DRAFT")) boxes.push("drafts");
       if (labels.includes("TRASH")) boxes.push("trash");
+      // Sent mail must never vanish because a sync dropped the SENT
+      // label: mail from Brian's own address that isn't in the inbox
+      // (a self-sent copy keeps both boxes above) is Sent.
+      const ownAddress = (gmail?.email || os.accountEmail).toLowerCase();
+      if (
+        boxes.length === 0 &&
+        ownAddress &&
+        emailOf(m.from).toLowerCase() === ownAddress
+      )
+        boxes.push("sent");
       if (boxes.length === 0) boxes.push("inbox");
       return boxes.map((box) => ({
       id: `gmail:${m.id}:${box}`,
@@ -508,12 +518,18 @@ export function MailApp({ os }: AppProps) {
   ).map((row) => {
     const m = asRecord(row);
     const id = asStr(m.id) || uid();
-    const boxRaw = asStr(m.box);
+    const boxRaw = asStr(m.box).toLowerCase();
+    // Same guard for Mail-on-this-Mac rows: an unlabelled row from
+    // Brian's own address is sent mail, not inbox mail.
+    const inferredBox: MailMsg["box"] =
+      emailOf(asStr(m.from)).toLowerCase() === os.accountEmail.toLowerCase()
+        ? "sent"
+        : "inbox";
     return {
       id: `external:${id}`,
       box: (["inbox", "drafts", "sent", "trash"].includes(boxRaw)
         ? boxRaw
-        : "inbox") as MailMsg["box"],
+        : inferredBox) as MailMsg["box"],
       to: asStr(m.to),
       from: asStr(m.from),
       cc: asStr(m.cc),
@@ -529,14 +545,28 @@ export function MailApp({ os }: AppProps) {
       source: "external" as const,
     };
   });
-  const gmailKeys = new Set(
-    gmailMessages.map((m) =>
-      `${m.box}|${emailOf(m.from || m.to).toLowerCase()}|${m.subject.trim().toLowerCase()}|${m.date.slice(0, 16)}`),
-  );
-  const dedupedExternal = externalMessages.filter(
-    (m) => !gmailKeys.has(
-      `${m.box}|${emailOf(m.from || m.to).toLowerCase()}|${m.subject.trim().toLowerCase()}|${m.date.slice(0, 16)}`),
-  );
+  // Dedupe Gmail vs Mail-on-this-Mac (and duplicates within the Mac
+  // read, where a unified mailbox and an account mailbox can both
+  // return the same message) by box + the other party + subject +
+  // minute. For sent mail the other party is the recipient — keying
+  // on the sender would collapse every sent message from Brian with
+  // the same subject in the same minute, and never match Gmail's
+  // copy against Mail's when their sender formats differ.
+  const mailKey = (m: MailMsg) =>
+    `${m.box}|${emailOf(
+      m.box === "sent" || m.box === "drafts" ? m.to : m.from || m.to,
+    ).toLowerCase()}|${m.subject.trim().toLowerCase()}|${m.date.slice(0, 16)}`;
+  const seenMailKeys = new Set(gmailMessages.map(mailKey));
+  const dedupedExternal = externalMessages.filter((m) => {
+    const key = mailKey(m);
+    if (seenMailKeys.has(key)) return false;
+    seenMailKeys.add(key);
+    return true;
+  });
+  const externalCounts = {
+    inbox: dedupedExternal.filter((m) => m.box === "inbox").length,
+    sent: dedupedExternal.filter((m) => m.box === "sent").length,
+  };
   const messages = [...gmailMessages, ...dedupedExternal, ...store.messages];
   const inBox = messages
     .filter((m) => m.box === box)
@@ -705,7 +735,7 @@ export function MailApp({ os }: AppProps) {
                       ? `${os.standalone ? "Gmail copy synced" : "Updated"} ${fmtWhen(gmail.syncedAt)} · ${gmail.counts?.inbox ?? 0} in Inbox · ${gmail.counts?.sent ?? 0} Sent · ${gmail.counts?.total ?? gmailMessages.length} total`
                       : "Connected"}
                   {os.standalone && externalMail?.available
-                    ? <><br />{`Plus Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""}, checked ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}.`}</>
+                    ? <><br />{`Plus Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""}: ${externalCounts.inbox} received · ${externalCounts.sent} sent, checked ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}.`}</>
                     : os.standalone && externalMail && !externalMail.available
                       ? <><br /><span className="text-[#ff453a]">{externalMail.error}</span></>
                       : null}
@@ -778,7 +808,7 @@ export function MailApp({ os }: AppProps) {
             )}
             <p className="px-2 pt-1 text-[11.5px] leading-relaxed text-[var(--win-dim)]">
               {os.standalone && externalMail?.available
-                ? `Showing mail from Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""} — received and sent, updated ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}. Send delivers through the real Mail app.`
+                ? `Showing mail from Mail on this Mac${externalMail.account ? ` (${externalMail.account})` : ""} — ${externalCounts.inbox} received · ${externalCounts.sent} sent, updated ${fmtWhen(new Date(externalMail.fetchedAt).toISOString())}. Send delivers through the real Mail app.`
                 : os.standalone && externalMail && !externalMail.available
                   ? externalMail.error ||
                     "Mail on this Mac couldn't be read here yet, so this mailbox is local only. Send still delivers through the real Mail app."
@@ -865,7 +895,9 @@ export function MailApp({ os }: AppProps) {
                       : os.standalone && externalMail && !externalMail.available
                         ? "Received mail couldn't be read yet — see the note on the left, then tap Refresh."
                         : "No mail here yet. Compose a message to get started."
-                    : `No messages in ${box}.`}
+                    : box === "sent"
+                      ? `No sent mail in this copy yet (${gmail?.counts?.sent ?? 0} in Gmail · ${externalCounts.sent} from Mail on this Mac — tap Refresh).`
+                      : `No messages in ${box}.`}
             </p>
           )}
           {inBox.map((m) => (
@@ -1234,46 +1266,101 @@ export function MessagesApp({ os }: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [os.standalone]);
 
-  const externalThreads: Thread[] = (history?.available ? history.items : [])
-    .map((row): Thread | null => {
-      const t = asRecord(row);
-      const handle = asStr(t.handle);
-      const name = asStr(t.name) || handle;
-      if (!name) return null;
-      const msgs = (Array.isArray(t.messages) ? t.messages : [])
-        .map((mr) => {
-          const m = asRecord(mr);
-          const text = asStr(m.text);
-          if (!text) return null;
-          return {
-            id: `ext:${asStr(m.id) || uid()}`,
-            text,
-            date: asStr(m.date) || new Date().toISOString(),
-            fromThem: m.fromMe !== true,
-            external: true,
-          };
-        })
-        .filter((m): m is NonNullable<typeof m> => m !== null)
-        .sort((a, b) => a.date.localeCompare(b.date));
-      return {
-        id: `external:${asStr(t.id) || handle || name}`,
-        name,
-        handle: handle || name,
-        external: true,
-        messages: msgs,
-      };
-    })
-    .filter((t): t is Thread => t !== null);
+  // One person, one conversation: chat.db keeps a separate chat row
+  // per service/handle form (iMessage vs SMS, phone vs email), so
+  // received messages can land in one row and Brian's sent messages
+  // in another. Merge external threads by normalized participant —
+  // phone digits (last 10) or lowercased email/name — so a thread
+  // always shows both sides, never only the received half.
+  const participantKey = (raw: string) => {
+    const value = raw.trim().toLowerCase();
+    if (value.includes("@")) return `mail:${value}`;
+    const digits = value.replace(/\D/g, "");
+    if (digits.length >= 7) return `tel:${digits.slice(-10)}`;
+    return `name:${value}`;
+  };
+  const threadKey = (t: Thread) =>
+    (t.handle || t.name)
+      .split(",")
+      .map((h) => participantKey(h))
+      .sort()
+      .join("|");
+  const externalByKey = new Map<string, Thread>();
+  for (const row of history?.available ? history.items : []) {
+    const t = asRecord(row);
+    const handle = asStr(t.handle);
+    const name = asStr(t.name) || handle;
+    if (!name) continue;
+    const msgs = (Array.isArray(t.messages) ? t.messages : [])
+      .map((mr) => {
+        const m = asRecord(mr);
+        const text = asStr(m.text);
+        if (!text) return null;
+        return {
+          id: `ext:${asStr(m.id) || uid()}`,
+          text,
+          date: asStr(m.date) || new Date().toISOString(),
+          // Accept every truthy shape the bridge might send for
+          // "Brian sent this" — a strict === true turned sent
+          // bubbles into received ones if the server sent 1/"1".
+          fromThem: !(m.fromMe === true || m.fromMe === 1 || m.fromMe === "1"),
+          external: true,
+        };
+      })
+      .filter((m): m is NonNullable<typeof m> => m !== null);
+    const thread: Thread = {
+      id: `external:${asStr(t.id) || handle || name}`,
+      name,
+      handle: handle || name,
+      external: true,
+      messages: msgs,
+    };
+    const key = threadKey(thread);
+    const existing = externalByKey.get(key);
+    if (!existing) {
+      externalByKey.set(key, thread);
+    } else {
+      const seen = new Set(
+        existing.messages.map(
+          (m) => `${m.id}|${m.fromThem ? "in" : "out"}|${m.date}|${m.text}`,
+        ),
+      );
+      for (const m of msgs) {
+        const k = `${m.id}|${m.fromThem ? "in" : "out"}|${m.date}|${m.text}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          existing.messages.push(m);
+        }
+      }
+      // Prefer a human name over a raw handle, and keep a handle
+      // the bridge can send to.
+      if (existing.name === existing.handle && name !== handle)
+        existing.name = name;
+      if (!existing.handle && handle) existing.handle = handle;
+    }
+  }
+  const externalThreads: Thread[] = [...externalByKey.values()].map((t) => ({
+    ...t,
+    messages: [...t.messages].sort((a, b) => a.date.localeCompare(b.date)),
+  }));
+  const externalReceived = externalThreads.reduce(
+    (n, t) => n + t.messages.filter((m) => m.fromThem).length,
+    0,
+  );
+  const externalSent = externalThreads.reduce(
+    (n, t) => n + t.messages.filter((m) => !m.fromThem).length,
+    0,
+  );
 
   // Merge: a local thread with the same name/handle absorbs the real
   // history (deduping the copy of a bridge-sent message once the real
   // conversation includes it); other real threads list alongside.
+  const sameThread = (a: Thread, b: Thread) =>
+    a.name.toLowerCase() === b.name.toLowerCase() ||
+    threadKey(a) === threadKey(b) ||
+    participantKey(a.name) === participantKey(b.handle || b.name);
   const mergedThreads: Thread[] = store.threads.map((local) => {
-    const ext = externalThreads.find(
-      (e) =>
-        e.name.toLowerCase() === local.name.toLowerCase() ||
-        (e.handle && e.handle.toLowerCase() === local.name.toLowerCase()),
-    );
+    const ext = externalThreads.find((e) => sameThread(e, local));
     if (!ext) return local;
     const localOnly = local.messages.filter(
       (m) =>
@@ -1293,11 +1380,7 @@ export function MessagesApp({ os }: AppProps) {
     };
   });
   for (const ext of externalThreads) {
-    const absorbed = store.threads.some(
-      (local) =>
-        ext.name.toLowerCase() === local.name.toLowerCase() ||
-        (ext.handle && ext.handle.toLowerCase() === local.name.toLowerCase()),
-    );
+    const absorbed = store.threads.some((local) => sameThread(ext, local));
     if (!absorbed) mergedThreads.push(ext);
   }
 
@@ -1499,7 +1582,7 @@ export function MessagesApp({ os }: AppProps) {
             {!os.isOwner && os.standalone
               ? `Signed in as ${os.userName} — Brian's iMessages only show on the Brianleviinalaska account.`
               : os.standalone && history?.available
-              ? `Connected to Messages on this Mac — ${externalThreads.length} conversations, ${externalThreads.reduce((n, t) => n + t.messages.filter((m) => m.fromThem).length, 0)} received messages. Updated ${fmtWhen(new Date(history.fetchedAt).toISOString())}.`
+              ? `Connected to Messages on this Mac — ${externalThreads.length} conversations, ${externalReceived} received · ${externalSent} sent by you. Updated ${fmtWhen(new Date(history.fetchedAt).toISOString())}.`
               : os.standalone && history && !history.available
                 ? history.error ||
                   "Sending works through Messages on this Mac, but reading your conversations here isn't available yet — received messages stay in the real Messages app for now."

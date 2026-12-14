@@ -154,8 +154,20 @@ lives inside the app), so it keeps working wherever you put it.
    drag it from Applications onto your **Dock** — or drag it straight
    from this folder onto the Dock and leave the folder where it is.
 2. Click the Mac-and-chOS logo in your Dock. The desktop starts in
-   the background and opens in your browser, signed out at the login
-   screen as always. Clicking the Dock icon again reopens it.
+   the background and opens in **its own Mac-and-chOS app window** —
+   not Chrome, not a browser tab — signed out at the login screen
+   as always. The window has the Mac-and-chOS title and logo, its
+   own Dock running dot, and can be resized or made full screen
+   (green button, or View > Enter Full Screen). Clicking the Dock
+   icon again focuses the same window. Links that leave the
+   desktop (like Spotify sign-in) open in your default browser.
+   - First launch only, the app builds its window on your Mac
+     (a few seconds) using Apple's free Command Line Tools. If
+     those aren't installed, Mac-and-chOS offers to install them
+     and opens in your browser for that one launch; click the Dock
+     icon again after the install finishes and you get the app
+     window from then on. Your desktop login/files in the app
+     window are stored by the app itself, separate from Chrome.
    - First time only, macOS may say it can't verify the app
      (Gatekeeper, because it isn't notarized): right-click (or
      Control-click) `Mac-and-chOS.app`, choose **Open**, then **Open**
@@ -164,9 +176,10 @@ lives inside the app), so it keeps working wherever you put it.
      Mac-and-chOS, then click the Dock icon again.
    - If neither Bun nor Node is installed for your Mac account, the
      app asks once and installs Bun for you, then opens.
-3. The desktop keeps running in the background so reopening is
-   instant. To stop it, double-click **`Stop Mac-and-chOS.command`**
-   in this folder.
+3. Closing the window (or Cmd-Q) keeps the desktop server running
+   in the background so reopening is instant. To stop everything,
+   use **Mac-and-chOS > Quit and Stop Server** in the app window,
+   or double-click **`Stop Mac-and-chOS.command`** in this folder.
    - The app starts its server as a per-user launch agent
      (`com.brianleviinalaska.mac-and-chos.server`, files in
      `~/Library/Application Support/Mac-and-chOS/`), so it survives
@@ -188,7 +201,10 @@ your physical computer's Dock only.
    your Desktop.
 2. Right-click the Mac-and-chOS shortcut and choose **Pin to
    taskbar**. Clicking it starts the desktop in the background and
-   opens it in your browser; clicking again reopens it.
+   opens it in **its own app window** (Edge app mode — no address
+   bar, not a browser tab; if Edge isn't found it falls back to
+   your default browser). Clicking again reopens/focuses it. The
+   app window keeps its own storage, separate from your browser.
 3. To stop the background desktop, double-click
    **`Stop Mac-and-chOS (Windows).bat`**.
 

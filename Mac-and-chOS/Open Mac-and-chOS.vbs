@@ -1,6 +1,9 @@
 ' Open Mac-and-chOS — the Windows taskbar/Start Menu app launcher.
 ' Starts the Mac-and-chOS desktop server hidden if needed, then opens
-' the desktop in the browser. Clicking again just reopens it.
+' the desktop in its OWN app window (Microsoft Edge app mode: no
+' address bar, no browser tab, its own taskbar window), falling back
+' to the default browser only when Edge is not found. Clicking
+' again reopens/focuses it.
 ' Mac-and-chOS never shows itself inside its own desktop.
 Option Explicit
 
@@ -56,8 +59,38 @@ Function FindRuntime()
   FindRuntime = ""
 End Function
 
+Function FindEdge()
+  Dim candidates, i
+  candidates = Array( _
+    shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%") & "\Microsoft\Edge\Application\msedge.exe", _
+    shell.ExpandEnvironmentStrings("%ProgramFiles%") & "\Microsoft\Edge\Application\msedge.exe", _
+    shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\Microsoft\Edge\Application\msedge.exe")
+  For i = 0 To UBound(candidates)
+    If fso.FileExists(candidates(i)) Then
+      FindEdge = candidates(i)
+      Exit Function
+    End If
+  Next
+  FindEdge = ""
+End Function
+
+Sub OpenDesktop()
+  Dim edge, profile, q
+  q = Chr(34)
+  edge = FindEdge()
+  If edge <> "" Then
+    ' Edge app mode with a dedicated profile: a real standalone
+    ' window (title/logo from the desktop), storage separate from
+    ' any browser, and relaunching focuses the same window.
+    profile = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\Mac-and-chOS\EdgeApp"
+    shell.Run q & edge & q & " --app=" & url & " --user-data-dir=" & q & profile & q, 1, False
+  Else
+    shell.Run url, 1, False
+  End If
+End Sub
+
 If IsRunning() Then
-  shell.Run url, 1, False
+  OpenDesktop
   WScript.Quit 0
 End If
 
@@ -77,7 +110,7 @@ shell.Run """" & runtime & """ """ & root & "\server.mjs""", 0, False
 Dim tries
 For tries = 1 To 60
   If IsRunning() Then
-    shell.Run url, 1, False
+    OpenDesktop
     WScript.Quit 0
   End If
   WScript.Sleep 250

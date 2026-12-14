@@ -1683,21 +1683,48 @@ function attributedBodyText(hex) {
   if (!hex) return "";
   try {
     const buf = Buffer.from(hex, "hex");
-    const marker = buf.indexOf("NSString");
-    if (marker < 0) return "";
-    // After the class name: typedstream framing, then '+' (0x2b), then
-    // a length (1 byte, or 0x81 + uint16 LE, or 0x82 + uint32 LE),
-    // then the UTF-8 text.
-    for (let i = marker + 8; i < Math.min(buf.length, marker + 40); i++) {
-      if (buf[i] !== 0x2b) continue;
-      let len = buf[i + 1]; let off = i + 2;
-      if (len === 0x81) { len = buf.readUInt16LE(off); off += 2; }
-      else if (len === 0x82) { len = buf.readUInt32LE(off); off += 4; }
-      if (len > 0 && off + len <= buf.length)
-        return buf.subarray(off, off + len).toString("utf8");
+    // Scan every NSString marker, not just the first: sent messages
+    // with mentions/links/attachments can carry attribute strings
+    // before the message text, and taking only the first marker
+    // dropped those sent bubbles while received ones showed.
+    let best = "";
+    let from = 0;
+    for (;;) {
+      const marker = buf.indexOf("NSString", from);
+      if (marker < 0) break;
+      from = marker + 8;
+      // After the class name: typedstream framing, then '+' (0x2b),
+      // then a length (1 byte, or 0x81 + uint16 LE, or 0x82 +
+      // uint32 LE), then the UTF-8 text.
+      for (let i = marker + 8; i < Math.min(buf.length, marker + 40); i++) {
+        if (buf[i] !== 0x2b) continue;
+        let len = buf[i + 1]; let off = i + 2;
+        if (len === 0x81) { len = buf.readUInt16LE(off); off += 2; }
+        else if (len === 0x82) { len = buf.readUInt32LE(off); off += 4; }
+        if (!(len > 0 && off + len <= buf.length)) continue;
+        const text = buf.subarray(off, off + len).toString("utf8")
+          .replace(/\uFFFC/g, "").trim();
+        // Attribute keys (__kIM…) and class names are not the
+        // message; the real text is the longest plausible payload.
+        if (!text || text.startsWith("__kIM") || text === "NSString") continue;
+        if (text.length > best.length) best = text;
+        break;
+      }
     }
-    return "";
+    return best;
   } catch { return ""; }
+}
+// One person, one conversation: chat.db keeps a separate chat row
+// per service/handle form (iMessage vs SMS, phone vs email), so
+// received messages can sit in one row and Brian's sent messages in
+// another — grouping by chat ROWID alone showed only the received
+// half. Merge by normalized participant set instead.
+function participantKey(raw) {
+  const value = String(raw ?? "").trim().toLowerCase();
+  if (value.includes("@")) return `mail:${value}`;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length >= 7) return `tel:${digits.slice(-10)}`;
+  return `name:${value}`;
 }
 async function handleMessagesHistory(req, res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MESSAGES_FIXTURE");
@@ -1719,6 +1746,7 @@ async function handleMessagesHistory(req, res) {
   }
   const sql = [
     "SELECT c.ROWID AS chatId, COALESCE(c.display_name,'') AS displayName,",
+    " COALESCE(c.chat_identifier,'') AS chatIdentifier,",
     " COALESCE((SELECT GROUP_CONCAT(h2.id, ', ') FROM chat_handle_join chj",
     "   JOIN handle h2 ON h2.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID),'') AS handles,",
     " COALESCE(h.id,'') AS sender, m.ROWID AS msgId, COALESCE(m.text,'') AS text,",
@@ -1741,112 +1769,199 @@ async function handleMessagesHistory(req, res) {
   }
   let rows = [];
   try { rows = JSON.parse(r.stdout || "[]"); } catch { rows = []; }
-  const byChat = new Map();
+  const byParticipant = new Map();
+  const seenMsg = new Set();
   for (const row of rows) {
-    const text = (row.text || "").trim() || attributedBodyText(row.abHex).trim();
+    const text = ((row.text || "").replace(/\uFFFC/g, "").trim()) ||
+      attributedBodyText(row.abHex).trim();
     if (!row.chatId || !text) continue;
+    // The same message can join more than one chat row; keep one.
+    if (seenMsg.has(row.msgId)) continue;
+    seenMsg.add(row.msgId);
     let ts = Number(row.dateRaw) || 0;
     if (ts > 1e17) ts = ts / 1e6; else if (ts > 1e14) ts = ts / 1e3; else ts = ts * 1000;
     const date = new Date(ts + 978307200000).toISOString();
-    if (!byChat.has(row.chatId)) {
-      const handle = row.handles || row.sender || "";
-      byChat.set(row.chatId, {
+    // Sent rows have handle_id 0, so a sent-only chat row can have
+    // no sender and no handle join; chat_identifier still names the
+    // other party in a 1:1 chat, which is what merges it with the
+    // received half instead of stranding it as its own thread.
+    const ident = String(row.chatIdentifier || "");
+    const handle = row.handles || row.sender ||
+      (ident.includes("@") || ident.replace(/\D/g, "").length >= 7 ? ident : "");
+    const key = handle
+      ? handle.split(",").map((h) => participantKey(h)).sort().join("|")
+      : `chat:${row.chatId}`;
+    if (!byParticipant.has(key)) {
+      byParticipant.set(key, {
         id: `chat:${row.chatId}`,
         name: row.displayName || handle || "Conversation",
         handle, messages: [],
       });
     }
-    byChat.get(row.chatId).messages.push({
-      id: String(row.msgId), text, date, fromMe: row.fromMe === 1,
+    const thread = byParticipant.get(key);
+    if (thread.name === thread.handle && row.displayName)
+      thread.name = row.displayName;
+    if (!thread.handle && handle) thread.handle = handle;
+    thread.messages.push({
+      id: String(row.msgId), text, date,
+      // is_from_me is Brian's sent side; accept every truthy shape
+      // sqlite -json might produce so sent never reads as received.
+      fromMe: row.fromMe === 1 || row.fromMe === "1" || row.fromMe === true,
     });
   }
-  const threads = [...byChat.values()]
-    .map((t) => ({ ...t, messages: t.messages.sort((a, b) => a.date.localeCompare(b.date)).slice(-100) }))
+  const threads = [...byParticipant.values()]
+    .map((t) => ({ ...t, messages: t.messages.sort((a, b) => a.date.localeCompare(b.date)).slice(-200) }))
     .sort((a, b) => (b.messages.at(-1)?.date ?? "").localeCompare(a.messages.at(-1)?.date ?? ""))
     .slice(0, 50);
-  return json(res, 200, { available: true, threads });
+  const counts = {
+    received: threads.reduce((n, t) => n + t.messages.filter((m) => !m.fromMe).length, 0),
+    sent: threads.reduce((n, t) => n + t.messages.filter((m) => m.fromMe).length, 0),
+  };
+  return json(res, 200, { available: true, threads, counts });
 }
 async function handleMailHistory(req, res) {
   const fixture = await fixtureJson("MAC_AND_CHOS_MAIL_FIXTURE");
   if (fixture) return json(res, 200, fixture);
   if (!ownerGate(req, res, "mail")) return;
   if (!IS_MAC) return json(res, 200, { available: false, messages: [], error: IS_WIN ? "Real Mail history comes from the Mail app on a Mac. On Windows this mailbox is local only." : "Real Mail history only works in the standalone app on your Mac." });
-  // Every Mail account (the old first-account-only read hid Brian's
-  // Gmail when another account sorted first), per-field try blocks so
-  // one unreadable field never drops a whole received message, and a
-  // component-built date (the «class isot» coercion silently failed
-  // per message on some macOS versions -> available but empty).
+  // Mailbox discovery is where sent mail used to vanish: accounts do
+  // not expose `inbox of acct` / `sent mailbox of acct` (those are
+  // application-level unified mailboxes), so every per-account box
+  // silently failed its try block and only the bundled Gmail copy
+  // showed — received, with sent only as fresh as that copy. Now:
+  // unified special mailboxes + every enumerated account mailbox
+  // classified by name (bound by index, names re-resolve) + direct
+  // special-folder names enumeration hides ([Gmail]/Sent Mail …).
+  // Messages are read from both ends of each mailbox (special
+  // folders list newest first, ordinary ones oldest first), dates
+  // prefer date sent for sent/drafts, and JS dedupes the overlap.
   const script = `
+on classifyBox(boxName)
+  if boxName is "INBOX" or boxName is "Inbox" then return "inbox"
+  if boxName is "Sent" or boxName is "Sent Messages" or boxName is "Sent Items" or boxName is "Sent Mail" or boxName is "[Gmail]/Sent Mail" or boxName ends with "/Sent" or boxName ends with ".Sent" then return "sent"
+  if boxName is "Drafts" or boxName is "[Gmail]/Drafts" or boxName ends with "/Drafts" then return "drafts"
+  if boxName is "Trash" or boxName is "[Gmail]/Trash" or boxName is "Deleted Items" or boxName is "Deleted Messages" or boxName ends with "/Trash" then return "trash"
+  return ""
+end classifyBox
 set out to ""
 set sep to character id 31
 set rec to character id 30
 tell application "Mail"
   set acctNames to ""
+  set boxes to {}
+  try
+    set end of boxes to {"inbox", inbox, "All accounts"}
+  end try
+  try
+    set end of boxes to {"sent", sent mailbox, "All accounts"}
+  end try
+  try
+    set end of boxes to {"drafts", drafts mailbox, "All accounts"}
+  end try
+  try
+    set end of boxes to {"trash", trash mailbox, "All accounts"}
+  end try
   repeat with acct in accounts
     set acctName to ""
     try
       set acctName to name of acct
     end try
     set acctNames to acctNames & acctName & ", "
-    set boxes to {}
     try
-      set end of boxes to {"inbox", inbox of acct}
+      set mboxNames to name of every mailbox of acct
+      repeat with i from 1 to count of mboxNames
+        set cls to my classifyBox(item i of mboxNames)
+        if cls is not "" then
+          try
+            set end of boxes to {cls, mailbox i of acct, acctName}
+          end try
+        end if
+      end repeat
     end try
-    try
-      set end of boxes to {"sent", sent mailbox of acct}
-    end try
-    try
-      set end of boxes to {"drafts", drafts mailbox of acct}
-    end try
-    try
-      set end of boxes to {"trash", trash mailbox of acct}
-    end try
-    repeat with pair in boxes
-      set boxName to item 1 of pair
-      set mbox to item 2 of pair
-      set total to 0
+    repeat with pair in {{"inbox", "INBOX"}, {"sent", "[Gmail]/Sent Mail"}, {"sent", "Sent Messages"}, {"sent", "Sent Items"}, {"sent", "Sent"}, {"drafts", "[Gmail]/Drafts"}, {"drafts", "Drafts"}, {"trash", "[Gmail]/Trash"}, {"trash", "Trash"}, {"trash", "Deleted Items"}}
       try
-        set total to count of messages of mbox
+        set end of boxes to {item 1 of pair, mailbox (item 2 of pair) of acct, acctName}
       end try
-      if total > 0 then
-        set take to total
-        if take > 100 then set take to 100
+    end repeat
+  end repeat
+  repeat with pair in boxes
+    set boxName to item 1 of pair
+    set mbox to item 2 of pair
+    set acctName to item 3 of pair
+    set total to 0
+    try
+      set total to count of messages of mbox
+    end try
+    if total > 0 then
+      set take to total
+      if take > 50 then set take to 50
+      set msgs to {}
+      try
         set msgs to messages 1 thru take of mbox
-        repeat with m in msgs
-          set mid to ""
-          set senderText to ""
-          set subjectText to ""
-          set dateText to ""
-          set readText to "true"
-          set toText to ""
-          set bodyText to ""
+      end try
+      if total > take then
+        try
+          set msgs to msgs & (messages (total - take + 1) thru total of mbox)
+        end try
+      end if
+      repeat with m in msgs
+        set mid to ""
+        set senderText to ""
+        set subjectText to ""
+        set dateText to ""
+        set readText to "true"
+        set toText to ""
+        set bodyText to ""
+        try
+          set mid to id of m as text
+        end try
+        try
+          set senderText to sender of m
+        end try
+        try
+          set subjectText to subject of m
+        end try
+        set d to missing value
+        if boxName is "sent" or boxName is "drafts" then
           try
-            set mid to id of m as text
+            set d to date sent of m
           end try
-          try
-            set senderText to sender of m
-          end try
-          try
-            set subjectText to subject of m
-          end try
+          if d is missing value then
+            try
+              set d to date received of m
+            end try
+          end if
+        else
           try
             set d to date received of m
+          end try
+          if d is missing value then
+            try
+              set d to date sent of m
+            end try
+          end if
+        end if
+        if d is not missing value then
+          try
             set dateText to (year of d as text) & "-" & text -2 thru -1 of ("0" & ((month of d) as integer as text)) & "-" & text -2 thru -1 of ("0" & (day of d as text)) & "T" & text -2 thru -1 of ("0" & (hours of d as text)) & ":" & text -2 thru -1 of ("0" & (minutes of d as text)) & ":" & text -2 thru -1 of ("0" & (seconds of d as text))
           end try
-          try
-            set readText to read status of m as text
-          end try
-          try
-            set toText to address of first to recipient of m
-          end try
-          try
-            set bodyText to content of m
-            if (length of bodyText) > 4000 then set bodyText to text 1 thru 4000 of bodyText
-          end try
-          set out to out & boxName & sep & acctName & sep & mid & sep & senderText & sep & toText & sep & subjectText & sep & dateText & sep & readText & sep & bodyText & rec
-        end repeat
-      end if
-    end repeat
+        end if
+        try
+          set readText to read status of m as text
+        end try
+        try
+          set toList to address of every to recipient of m
+          set AppleScript's text item delimiters to ", "
+          set toText to toList as text
+          set AppleScript's text item delimiters to ""
+        end try
+        try
+          set bodyText to content of m
+          if (length of bodyText) > 4000 then set bodyText to text 1 thru 4000 of bodyText
+        end try
+        set out to out & boxName & sep & acctName & sep & mid & sep & senderText & sep & toText & sep & subjectText & sep & dateText & sep & readText & sep & bodyText & rec
+      end repeat
+    end if
   end repeat
   return acctNames & rec & out
 end tell`;
@@ -1860,28 +1975,45 @@ end tell`;
   }
   const [account, ...records] = r.stdout.split("\x1e");
   const messages = [];
+  const seenMail = new Set();
   for (const record of records) {
     const parts = record.replace(/^\n/, "").split("\x1f");
     if (parts.length < 9) continue;
     const [box, acctName, id, from, to, subject, date, read, ...bodyParts] = parts;
+    if (!["inbox", "sent", "drafts", "trash"].includes(box)) continue;
     const body = bodyParts.join("\x1f").trim();
+    const isoDate = Number.isNaN(Date.parse(date)) ? new Date().toISOString() : new Date(date).toISOString();
+    // Unified + account mailboxes return the same message twice.
+    const dedupeKey = `${box}|${from.toLowerCase()}|${to.toLowerCase()}|${subject.trim().toLowerCase()}|${isoDate.slice(0, 16)}`;
+    if (seenMail.has(dedupeKey)) continue;
+    seenMail.add(dedupeKey);
     messages.push({
       id: `mail:${acctName}:${box}:${id}`, box, account: acctName, from, to, cc: "",
       subject, body, snippet: body.slice(0, 140),
-      date: Number.isNaN(Date.parse(date)) ? new Date().toISOString() : new Date(date).toISOString(),
+      date: isoDate,
       unread: read !== "true", starred: false, attachments: [],
     });
   }
   messages.sort((a, b) => b.date.localeCompare(a.date));
   const perBox = { inbox: 0, sent: 0, drafts: 0, trash: 0 };
   const capped = messages.filter((m) => (perBox[m.box] = (perBox[m.box] ?? 0) + 1) <= 80);
+  const counts = {
+    inbox: capped.filter((m) => m.box === "inbox").length,
+    sent: capped.filter((m) => m.box === "sent").length,
+    drafts: capped.filter((m) => m.box === "drafts").length,
+    trash: capped.filter((m) => m.box === "trash").length,
+    total: capped.length,
+  };
   return json(res, 200, {
     available: true,
     account: (account ?? "").replace(/, $/, "").trim(),
     messages: capped,
+    counts,
     error: capped.length === 0
       ? "Mail on this Mac returned no messages — check your Gmail account is added and signed in in the Mail app, then tap Refresh."
-      : "",
+      : counts.sent === 0 && counts.inbox > 0
+        ? "Mail on this Mac returned received mail but no sent mail — check the Sent mailbox is shown for your account in Mail (Settings > Accounts > Mailbox Behaviors), then tap Refresh."
+        : "",
   });
 }
 
