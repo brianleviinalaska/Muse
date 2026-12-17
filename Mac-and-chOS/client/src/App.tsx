@@ -32,6 +32,7 @@ X
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "./shims";
+import type { Actions } from "../../server/src/actions";
 import {
 AppIcon,
 INSTALLED_APPS,
@@ -61,9 +62,7 @@ parseClockStore,
 playChime,
 writeClockStore,
 type AccountInfo,
-type AppId,
-type AppProps,
-type OS,
+type AppId, type OS,
 type VFile,
 type WinState
 } from "./os";
@@ -112,7 +111,7 @@ TimeMachineApp,
 VoiceMemosApp,
 } from "./apps5";
 
-const FIELDS = actionFields();
+const FIELDS = actionFields<typeof Actions>();
 
 type State = ApiResponse<typeof api, "getState">;
 type Phase = "boot" | "login" | "desktop" | "sleep" | "off";
@@ -231,17 +230,23 @@ export function App() {
       ? `url(${settings["wallpaperCustom"]}) center/cover no-repeat`
       : wallpaperCss(settings["wallpaper"] ?? "golden-gate");
   const brightness = Number(settings["brightness"] ?? 100);
-  const [viewportW, setViewportW] = useState(() =>
-    typeof window === "undefined" ? 1200 : window.innerWidth,
+  const [viewport, setViewport] = useState(() =>
+    typeof window === "undefined"
+      ? { w: 1200, h: 800 }
+      : { w: window.innerWidth, h: window.innerHeight },
   );
   useEffect(() => {
-    const onResize = () => setViewportW(window.innerWidth);
+    const onResize = () =>
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const dockSize = Math.min(
-    Number(settings["dockSize"] ?? 52),
-    viewportW < 720 ? 44 : 72,
+  // The size Brian picked in Settings. The Dock render shrinks this
+  // further when the full lineup would not fit the window, so icons
+  // scale down to fit instead of clipping or overlapping.
+  const dockPreferredSize = Math.min(
+    72,
+    Math.max(40, Number(settings["dockSize"] ?? 52) || 52),
   );
 
   const [phase, setPhase] = useState<Phase>("boot");
@@ -426,6 +431,7 @@ export function App() {
   // (scale + neighbor push) straight to the icon elements. Layout
   // size never changes, so there is no layout thrash or stepping.
   const dockIconEls = useRef<Array<HTMLElement | null>>([]);
+  const dockBgEl = useRef<HTMLElement | null>(null);
   const dockAnim = useRef({
     pos: 0,
     strength: 0,
@@ -434,7 +440,10 @@ export function App() {
     raf: 0,
     centers: [] as number[],
     vertical: false,
+    dockPos: "bottom",
     baseSize: 52,
+    dockW: 0,
+    dockH: 0,
   });
   const dockReducedMotion = () =>
     settingsRef.current["reduceMotion"] === "on" ||
@@ -451,23 +460,59 @@ export function App() {
       anim.pos = anim.targetPos;
       anim.strength = anim.targetStrength;
     }
-    dockIconEls.current.forEach((el, i) => {
-      if (!el) return;
-      if (anim.strength <= 0.001) {
-        el.style.transform = "";
-        return;
+    const els = dockIconEls.current;
+    if (anim.strength <= 0.001) {
+      els.forEach((el) => {
+        if (el) el.style.transform = "";
+      });
+      if (dockBgEl.current) dockBgEl.current.style.transform = "";
+    } else {
+      // Each icon's added width from magnification. Displacement is
+      // solved so the gap between neighboring scaled icons stays
+      // exactly the layout gap — magnified icons can never overlap
+      // their neighbors — and the whole row stays centered, so both
+      // ends expand by the same amount (the fit calculation in the
+      // Dock render reserves room for that expansion).
+      const extras = els.map((el, i) => {
+        if (!el) return 0;
+        const d = i - anim.pos;
+        const falloff = Math.exp(-(d * d) / 2.2);
+        return anim.baseSize * 0.55 * anim.strength * falloff;
+      });
+      const totalExtra = extras.reduce((a, b) => a + b, 0);
+      let prefix = 0;
+      els.forEach((el, i) => {
+        const extra = extras[i] ?? 0;
+        if (el) {
+          const scale = 1 + extra / anim.baseSize;
+          const push = prefix + extra / 2 - totalExtra / 2;
+          el.style.transform = anim.vertical
+            ? `translateY(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`
+            : `translateX(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`;
+        }
+        prefix += extra;
+      });
+      // The glass background grows with the icons (transform only,
+      // anchored at the screen edge) so a magnified icon stays
+      // inside the Dock instead of poking out of it or being
+      // clipped by it.
+      const bg = dockBgEl.current;
+      if (bg && anim.dockW > 0 && anim.dockH > 0) {
+        const growth = Math.max(...extras, 0);
+        if (anim.vertical) {
+          bg.style.transformOrigin =
+            anim.dockPos === "right" ? "right center" : "left center";
+          bg.style.transform =
+            `scaleX(${((anim.dockW + growth) / anim.dockW).toFixed(4)}) ` +
+            `scaleY(${((anim.dockH + totalExtra) / anim.dockH).toFixed(4)})`;
+        } else {
+          bg.style.transformOrigin = "center bottom";
+          bg.style.transform =
+            `scaleX(${((anim.dockW + totalExtra) / anim.dockW).toFixed(4)}) ` +
+            `scaleY(${((anim.dockH + growth) / anim.dockH).toFixed(4)})`;
+        }
       }
-      const d = i - anim.pos;
-      const falloff = Math.exp(-(d * d) / 2.2);
-      const scale = 1 + 0.55 * anim.strength * falloff;
-      // Neighbors slide away from the magnified icon (transform
-      // only; layout boxes stay put).
-      const push =
-        anim.baseSize * 0.34 * anim.strength * d * falloff;
-      el.style.transform = anim.vertical
-        ? `translateY(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`
-        : `translateX(${push.toFixed(2)}px) scale(${scale.toFixed(4)})`;
-    });
+    }
     if (!settled) {
       anim.raf = window.requestAnimationFrame(dockApplyFrame);
     } else {
@@ -479,16 +524,41 @@ export function App() {
     if (!anim.raf) anim.raf = window.requestAnimationFrame(dockApplyFrame);
   }, [dockApplyFrame]);
   const dockPointerMove = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>, vertical: boolean, baseSize: number) => {
-      if ((settingsRef.current["magnify"] ?? "on") !== "on") return;
-      if (dockReducedMotion()) return;
+    (
+      e: ReactPointerEvent<HTMLDivElement>,
+      vertical: boolean,
+      baseSize: number,
+      dockPos: string,
+    ) => {
       const anim = dockAnim.current;
+      if (
+        (settingsRef.current["magnify"] ?? "on") !== "on" ||
+        dockReducedMotion()
+      ) {
+        // Magnification off (or just turned off): ease back to rest
+        // instead of leaving icons stuck magnified.
+        if (anim.targetStrength !== 0) {
+          anim.targetStrength = 0;
+          dockKick();
+        }
+        return;
+      }
+      const container = e.currentTarget;
+      if (
+        anim.vertical !== vertical ||
+        anim.baseSize !== baseSize ||
+        anim.dockPos !== dockPos
+      ) {
+        anim.centers = [];
+      }
       anim.vertical = vertical;
       anim.baseSize = baseSize;
-      const container = e.currentTarget;
+      anim.dockPos = dockPos;
+      anim.dockW = container.offsetWidth;
+      anim.dockH = container.offsetHeight;
       // Icon centers from layout offsets (transforms don't affect
-      // offsetLeft/Top), cached per move burst; cheap enough to
-      // refresh when the icon count changes.
+      // offsetLeft/Top), cached per move burst; refreshed when the
+      // icon count, size, or Dock position changes.
       const els = dockIconEls.current.filter(Boolean) as HTMLElement[];
       if (anim.centers.length !== els.length) {
         anim.centers = els.map((el) => {
@@ -2049,14 +2119,44 @@ export function App() {
               ...DOCK_APPS.map((app) => ({ key: app, app })),
               ...runningExtra.map((app) => ({ key: app, app })),
             ];
+            // Fit the whole lineup inside the window: shrink the
+            // icon size (never clip, scroll, or overlap) when the
+            // preferred size would overflow, reserving room for
+            // magnification expansion so a magnified Dock still
+            // fits. Gap scales with icon size.
+            const iconCount = dockList.length + 1; // + Trash
+            const magnifyOn = (settings["magnify"] ?? "on") === "on";
+            const padMain = 20; // 10px each end
+            const separatorMain = 13; // 1px rule + 6px margins
+            const available = vertical
+              ? viewport.h - 96 // menu bar + margins
+              : viewport.w - 24;
+            // Magnification adds at most ~1.6 icon-widths of total
+            // expansion (sum of the falloff curve × 0.55).
+            const expansionIcons = magnifyOn ? 1.7 : 0;
+            const fitSize =
+              (available - padMain - separatorMain) /
+              (iconCount + expansionIcons + iconCount * 0.11);
+            const dockSize = Math.max(
+              14,
+              Math.min(dockPreferredSize, Math.floor(fitSize)),
+            );
+            const dockGap = Math.max(
+              2,
+              Math.min(7, Math.round(dockSize * 0.11)),
+            );
             const dockShown = !autohide || dockRevealed;
+            // Hidden: slide out until only a 4px sliver shows at the
+            // screen edge (the 8px margin is part of the travel).
+            // Shown: no transform at all, so the whole Dock —
+            // padding, icons, and running dots — is on screen.
             const hideCls = dockShown
               ? ""
               : pos === "left"
-                ? "-translate-x-[calc(100%_-_6px)]"
+                ? "-translate-x-[calc(100%_+_4px)]"
                 : pos === "right"
-                  ? "translate-x-[calc(100%_-_6px)]"
-                  : "translate-y-[calc(100%_-_6px)]";
+                  ? "translate-x-[calc(100%_+_4px)]"
+                  : "translate-y-[calc(100%_+_4px)]";
             const edgeCls =
               pos === "left"
                 ? "absolute inset-y-0 left-0 z-[119] w-[10px]"
@@ -2080,17 +2180,33 @@ export function App() {
                   data-dock=""
                   data-dock-shown={dockShown ? "true" : "false"}
                   onPointerEnter={() => setDockRevealed(true)}
-                  onPointerMove={(e) => dockPointerMove(e, vertical, dockSize)}
+                  onPointerMove={(e) =>
+                    dockPointerMove(e, vertical, dockSize, pos)
+                  }
                   onPointerLeave={() => {
                     dockPointerLeave();
                     if (autohide) setDockRevealed(false);
                   }}
-                  className={`mac-dock pointer-events-auto flex gap-[3px] rounded-[26px] ${
+                  style={{ gap: dockGap }}
+                  className={`mac-dock pointer-events-auto relative flex overflow-visible ${
                     vertical
-                      ? "mx-2 max-h-[92vh] flex-col items-center overflow-y-auto px-[7px] py-2"
-                      : "mb-2 max-w-[96vw] items-end overflow-x-auto px-2 pb-[5px] pt-[7px]"
-                  } ${hideCls} ${dark ? "mac-glass text-white" : "mac-glass-light text-black/75"}`}
+                      ? "mx-2 flex-col items-center px-2 py-2.5"
+                      : "mb-2 items-end px-2.5 pb-1.5 pt-2"
+                  } ${hideCls} ${dark ? "text-white" : "text-black/75"}`}
                 >
+                  {/* Glass background on its own layer: the rAF
+                      magnification spring scales it up/outward so
+                      magnified icons stay inside the Dock. No
+                      overflow clipping anywhere on the Dock. */}
+                  <div
+                    aria-hidden
+                    ref={(el) => {
+                      dockBgEl.current = el;
+                    }}
+                    className={`absolute inset-0 rounded-[26px] ${
+                      dark ? "mac-glass" : "mac-glass-light"
+                    }`}
+                  />
                   {dockList.map((entry, i) => (
                     <DockIcon
                       key={entry.key}
@@ -2098,6 +2214,7 @@ export function App() {
                       baseSize={dockSize}
                       vertical={vertical}
                       dockPos={pos}
+                      magnify={magnifyOn}
                       iconRef={(el) => {
                         dockIconEls.current[i] = el;
                       }}
@@ -2107,8 +2224,13 @@ export function App() {
                   ))}
                   <div
                     aria-hidden
-                    className={`shrink-0 self-center rounded-full ${
-                      vertical ? "my-1.5 h-px w-9" : "mx-1.5 h-11 w-px"
+                    style={
+                      vertical
+                        ? { width: Math.round(dockSize * 0.85) }
+                        : { height: Math.round(dockSize * 0.85) }
+                    }
+                    className={`relative z-[1] shrink-0 self-center rounded-full ${
+                      vertical ? "my-1.5 h-px" : "mx-1.5 w-px"
                     } ${dark ? "bg-white/28" : "bg-black/22"}`}
                   />
                   <DockIcon
@@ -2116,6 +2238,7 @@ export function App() {
                     baseSize={dockSize}
                     vertical={vertical}
                     dockPos={pos}
+                    magnify={magnifyOn}
                     iconRef={(el) => {
                       dockIconEls.current[dockList.length] = el;
                     }}
@@ -4201,6 +4324,7 @@ function DockIcon({
   full,
   vertical,
   dockPos,
+  magnify,
   iconRef,
   onClick,
 }: {
@@ -4210,6 +4334,7 @@ function DockIcon({
   full?: boolean;
   vertical?: boolean;
   dockPos?: string;
+  magnify?: boolean;
   iconRef?: (el: HTMLElement | null) => void;
   onClick: () => void;
 }) {
@@ -4217,19 +4342,31 @@ function DockIcon({
   const [bouncing, setBouncing] = useState(false);
   // Layout size is fixed at baseSize; magnification is a transform
   // written by the Dock's rAF spring (see dockPointerMove), so hover
-  // never triggers layout or re-renders.
+  // never triggers layout or re-renders. The wrapper never shrinks
+  // below baseSize — a shrunk wrapper under a fixed-size icon is
+  // what made icons spill over their neighbors.
   const origin = vertical
     ? dockPos === "right"
       ? "origin-right"
       : "origin-left"
     : "origin-bottom";
+  // Tooltip clears the magnified icon (which grows 55% from the
+  // Dock edge) plus the Dock's own padding.
+  const growth = magnify ? baseSize * 0.55 : 0;
+  const tipStyle: CSSProperties = vertical
+    ? dockPos === "right"
+      ? { right: `calc(100% + ${Math.round(growth + 16)}px)` }
+      : { left: `calc(100% + ${Math.round(growth + 16)}px)` }
+    : { bottom: `calc(100% + ${Math.round(growth + 14)}px)` };
   return (
-    <div className={`relative flex items-center ${vertical ? "flex-row" : "flex-col"}`}>
+    <div
+      className={`relative z-[1] flex shrink-0 items-center ${vertical ? "flex-row" : "flex-col"}`}
+      style={tip ? { zIndex: 20 } : undefined}
+    >
       {tip && (
         <span
-          className={`mac-menu pointer-events-none absolute z-10 whitespace-nowrap !rounded-lg px-3 py-[5px] text-[13px] font-medium ${
-            vertical ? "left-full ml-3.5" : "-top-[74px]"
-          }`}
+          style={tipStyle}
+          className="mac-menu pointer-events-none absolute z-10 whitespace-nowrap !rounded-lg px-3 py-[5px] text-[13px] font-medium"
         >
           {appMeta(app).name}
           {app === "trash" && full ? " (full)" : ""}
@@ -4248,15 +4385,18 @@ function DockIcon({
         }}
         onMouseEnter={() => setTip(true)}
         onMouseLeave={() => setTip(false)}
-        className="active:brightness-[0.72]"
+        // Bounce lives on the button so it composes with the
+        // magnification transform on the icon span instead of
+        // overriding it mid-hover.
+        className={`shrink-0 active:brightness-[0.72] ${
+          bouncing ? "mac-dock-bounce" : ""
+        }`}
         style={{ width: baseSize, height: baseSize }}
       >
         <span
           ref={iconRef}
           data-dock-icon=""
-          className={`mac-dock-icon block ${origin} ${
-            bouncing ? "mac-dock-bounce" : ""
-          }`}
+          className={`mac-dock-icon block ${origin}`}
           style={{ width: baseSize, height: baseSize }}
         >
           <AppIcon app={app} size={baseSize} />

@@ -385,9 +385,12 @@ button {
 }
 
 /* Dock (bottom bar) smoothness: auto-hide is a transform-only slide
-   with a spring-like ease; magnification transforms are written by
-   a requestAnimationFrame spring in App.tsx. No width/height or
-   layout animation anywhere in the Dock. */
+   with a spring-like ease; magnification transforms (icons and the
+   glass background layer, which grows so magnified icons stay
+   inside it) are written by a requestAnimationFrame spring in
+   App.tsx. No width/height or layout animation anywhere in the
+   Dock, and no overflow clipping: icon size is fitted to the
+   window in App.tsx instead. */
 .mac-dock {
   transition: transform 0.42s cubic-bezier(0.22, 1.15, 0.32, 1);
   will-change: transform;
